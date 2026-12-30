@@ -12,24 +12,104 @@ import (
 )
 
 type ModelPolicy struct {
-	LimitMiB int  `json:"limit_mib"`
-	Context  int  `json:"context"`
-	Mapping  bool `json:"mapping"`
+	Context int `json:"context"`
 }
 type Policy struct {
 	IdleMinutes int                    `json:"idle_minutes"`
-	TotalMiB    int                    `json:"total_mib"`
-	ReserveMiB  int                    `json:"reserve_mib"`
+	TotalMiB    int                    `json:"total_mib"` // shared resident RAM budget
+	SwapEnabled bool                   `json:"swap_enabled"`
+	SwapMiB     int                    `json:"swap_mib"`
 	IdleHours   int                    `json:"idle_hours"`
 	Models      map[string]ModelPolicy `json:"models"`
 }
 
 func defaults() Policy {
 	mem := physicalMiB()
-	if mem < 4096 {
+	if mem < 1024 {
 		mem = 16384
 	}
-	return Policy{TotalMiB: min(10240, mem-3072), ReserveMiB: 3072, IdleHours: 4, IdleMinutes: 10, Models: map[string]ModelPolicy{"qwen08": {3072, 4096, true}, "qwen2": {4096, 4096, true}, "qwen4": {6144, 4096, true}, "qwen7coder": {8192, 4096, true}, "qwen7vl": {9216, 4096, true}, "vox": {8192, 4096, true}, "sd": {8192, 4096, true}, "ltx": {8192, 4096, true}}}
+	return Policy{TotalMiB: min(10240, mem), SwapMiB: 4096, IdleHours: 4, IdleMinutes: 10, Models: map[string]ModelPolicy{}}
+}
+func (p Policy) swapAllowance() int {
+	if !p.SwapEnabled {
+		return 0
+	}
+	return p.SwapMiB
+}
+func (p Policy) capacity() int { return p.TotalMiB + p.swapAllowance() }
+
+// Track growth of system-wide swap since before any currently resident Studio
+// runtime started. The OS controls paging; this is a conservative soft guard,
+// not process-specific attribution or a system swap configuration change.
+func (s *Studio) beginMemoryEpoch() {
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	if active == nil && s.speechPID() == 0 {
+		s.memoryMu.Lock()
+		s.swapBaseline = swapUsageMiB()
+		s.swapObserved = true
+		s.memoryMu.Unlock()
+	}
+}
+func (s *Studio) swapGrowth() int {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	if !s.swapObserved {
+		return 0
+	}
+	current := swapUsageMiB()
+	if current < 0 || s.swapBaseline < 0 {
+		return -1
+	}
+	return max(0, current-s.swapBaseline)
+}
+func (s *Studio) availableMiB(p Policy) int {
+	free := sysFreePct()
+	if free < 0 {
+		return -1
+	}
+	swap := 0
+	if p.SwapEnabled {
+		growth := s.swapGrowth()
+		if growth < 0 {
+			return -1
+		}
+		swap = min(max(0, p.swapAllowance()-growth), int(disk(s.data)>>20))
+	}
+	return physicalMiB()*free/100 + swap
+}
+func memoryViolation(p Policy, rss float64, growth int) string {
+	if rss > float64(p.TotalMiB) {
+		return "Достигнут общий лимит RAM"
+	}
+	if growth < 0 {
+		return "Нет данных о swap; не удаётся контролировать общий лимит"
+	}
+	if growth > p.swapAllowance() {
+		return "Достигнут общий лимит дополнительного swap"
+	}
+	return ""
+}
+func (s *Studio) memoryReason(p Policy, rss float64, checkSwap bool) string {
+	growth := 0
+	if checkSwap {
+		growth = s.swapGrowth()
+	}
+	return memoryViolation(p, rss, growth)
+}
+func (s *Studio) residentRSS() float64 {
+	s.mu.Lock()
+	a := s.active
+	s.mu.Unlock()
+	total := runtimeRSS(s.speechPID())
+	if a != nil {
+		total += runtimeRSS(a.PID)
+		if a.Cmd != nil && a.Cmd.Process != nil {
+			total += runtimeRSS(a.Cmd.Process.Pid)
+		}
+	}
+	return total
 }
 func (s *Studio) loadPolicy() {
 	s.policy = defaults()
@@ -43,15 +123,15 @@ func (s *Studio) loadPolicy() {
 }
 func validPolicy(p Policy) error {
 	mem := physicalMiB()
-	if mem < 4096 {
+	if mem < 1024 {
 		mem = 16384
 	}
-	if p.ReserveMiB < 2048 || p.ReserveMiB >= mem || p.TotalMiB < 1024 || p.TotalMiB > mem-p.ReserveMiB || p.IdleHours < 1 || p.IdleHours > 168 || p.IdleMinutes < 1 || p.IdleMinutes > 240 {
-		return fmt.Errorf("Оставьте минимум 2 ГиБ системе, задайте лимит не выше RAM минус резерв, контекст 1–168 ч, выгрузку 1–240 минут")
+	if p.TotalMiB < 1024 || p.TotalMiB > mem || p.SwapMiB < 0 || p.SwapMiB > 1048576 || (p.SwapEnabled && p.SwapMiB == 0) || p.IdleHours < 1 || p.IdleHours > 168 || p.IdleMinutes < 1 || p.IdleMinutes > 240 {
+		return fmt.Errorf("RAM: от 1024 МиБ до объёма устройства; swap: положительный лимит при включении; контекст 1–168 ч, выгрузка 1–240 минут")
 	}
 	for _, m := range p.Models {
-		if m.LimitMiB < 512 || m.LimitMiB > mem-2048 || m.Context < 1024 || m.Context > 8192 || m.Context%1024 != 0 {
-			return fmt.Errorf("Лимит модели или контекст вне допустимого диапазона")
+		if m.Context < 1024 || m.Context > 8192 || m.Context%1024 != 0 {
+			return fmt.Errorf("Контекст вне допустимого диапазона")
 		}
 	}
 	return nil
@@ -61,7 +141,7 @@ func (s *Studio) modelPolicy(m Model) ModelPolicy {
 	p := s.getPolicy()
 	q, ok := p.Models[m.ID]
 	if !ok {
-		q = ModelPolicy{min(p.TotalMiB, m.RAM*1024), 4096, true}
+		q = ModelPolicy{Context: 4096}
 	}
 	return q
 }
@@ -113,18 +193,19 @@ func estimates(m Model, context int) (weights, kv, total int) {
 func (s *Studio) budget(m Model, warmRSS float64) (ModelPolicy, int, int, error) {
 	p := s.getPolicy()
 	mp := s.modelPolicy(m)
-	limit := min(p.TotalMiB, mp.LimitMiB)
+	s.beginMemoryEpoch()
+	limit := p.capacity()
 	_, _, estimate := estimates(m, mp.Context)
-	if estimate > limit {
-		return mp, limit, estimate, fmt.Errorf("Оценка %d МиБ выше лимита %d МиБ. Снизьте контекст или выберите меньшую модель", estimate, limit)
+	speech := int(runtimeRSS(s.speechPID()))
+	if estimate+speech > limit {
+		return mp, limit, estimate, fmt.Errorf("Оценка %d МиБ (вместе с голосом %d) выше общего бюджета %d МиБ. Снизьте контекст или выберите меньшую модель", estimate, estimate+speech, limit)
 	}
-	free := sysFreePct()
-	if free < 0 {
-		return mp, limit, estimate, fmt.Errorf("Не удалось измерить доступность памяти")
+	if reason := s.memoryReason(p, s.residentRSS(), true); reason != "" {
+		return mp, limit, estimate, fmt.Errorf("%s", reason)
 	}
-	available := physicalMiB()*free/100 - p.ReserveMiB + int(warmRSS)
+	available := s.availableMiB(p) + int(warmRSS)
 	if available < estimate {
-		return mp, limit, estimate, fmt.Errorf("Системный резерв: доступно ориентировочно %d МиБ после резерва, нужно %d МиБ", available, estimate)
+		return mp, limit, estimate, fmt.Errorf("Сейчас доступно ориентировочно %d МиБ с учётом разрешённого swap, нужно %d МиБ", available, estimate)
 	}
 	return mp, limit, estimate, nil
 }
@@ -156,13 +237,13 @@ func trimContext(ms []Message, context, out int) ([]Message, int, error) {
 func (s *Studio) resourceState() map[string]any {
 	p := s.getPolicy()
 	mem, free := physicalMiB(), sysFreePct()
-	r := map[string]any{"policy": p, "physical_mib": mem, "system_free_pct": free}
+	r := map[string]any{"policy": p, "physical_mib": mem, "system_free_pct": free, "swap_usage_mib": swapUsageMiB()}
 	s.mu.Lock()
 	active := s.active
 	last := s.lastUsed
 	s.mu.Unlock()
 	if active != nil {
-		r["rss_mib"] = runtimeRSS(active.PID)
+		r["rss_mib"] = s.residentRSS()
 		r["active"] = active.Model
 		r["idle_seconds"] = int(time.Since(last).Seconds())
 	}
@@ -174,9 +255,12 @@ func (s *Studio) resourceState() map[string]any {
 		mp := s.modelPolicy(m)
 		w, k, t := estimates(m, mp.Context)
 		_, _, floor := estimates(m, 1024)
-		items[m.ID] = map[string]any{"weight_mib": w, "kv_est_mib": k, "estimated_mib": t, "limit_mib": min(p.TotalMiB, mp.LimitMiB), "minimum_mib": floor, "context": mp.Context, "mapping": mp.Mapping, "recommendation": recommend(m, mp, p, stats[m.ID], mem, 0)}
+		items[m.ID] = map[string]any{"weight_mib": w, "kv_est_mib": k, "estimated_mib": t, "limit_mib": p.capacity(), "minimum_mib": floor, "context": mp.Context, "recommendation": recommend(m, mp, p, stats[m.ID], mem, 0)}
 	}
 	r["models"] = items
+	r["swap_growth_mib"] = s.swapGrowth()
+	r["available_mib"] = s.availableMiB(p)
+	r["ram_limit_mib"] = p.TotalMiB
 	return r
 }
 func parseInt(s string) int { n, _ := strconv.Atoi(strings.TrimSpace(s)); return n }

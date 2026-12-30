@@ -68,6 +68,27 @@ func sysFreePct() int {
 	n, _ := strconv.Atoi(v[1])
 	return n
 }
+
+var swapUsedPattern = regexp.MustCompile(`used\s*=\s*([0-9.]+)([KMG])`)
+
+func parseSwapUsage(raw string) int {
+	v := swapUsedPattern.FindStringSubmatch(raw)
+	if len(v) != 3 {
+		return -1
+	}
+	n, err := strconv.ParseFloat(v[1], 64)
+	if err != nil {
+		return -1
+	}
+	switch v[2] {
+	case "K":
+		n /= 1024
+	case "G":
+		n *= 1024
+	}
+	return int(n)
+}
+func swapUsageMiB() int { return parseSwapUsage(sysctl("vm.swapusage")) }
 func runtimeRSS(pid int) float64 {
 	if pid <= 0 {
 		return 0

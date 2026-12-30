@@ -58,8 +58,8 @@ func TestRecallBoundedArchiveAndExclusion(t *testing.T) {
 }
 func TestRecommendationUsesMeasurements(t *testing.T) {
 	m := Model{ID: "qwen2", Kind: "chat", Size: 1396198496}
-	mp := ModelPolicy{4096, 4096, true}
-	p := Policy{TotalMiB: 10240, ReserveMiB: 3072}
+	mp := ModelPolicy{Context: 4096}
+	p := Policy{TotalMiB: 10240}
 	r0 := recommend(m, mp, p, UsageStat{}, 16384, 60)
 	u := UsageStat{Requests: 4, MeasuredMiB: 5000, AvgPrompt: 3100, AvgCompletion: 300, MaxPrompt: 3500, MaxCompletion: 500, AvgMessageTokens: 120, TokenSamples: 4}
 	r := recommend(m, mp, p, u, 16384, 60)

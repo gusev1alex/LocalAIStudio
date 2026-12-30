@@ -445,9 +445,15 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	policy := s.getPolicy()
+	s.beginMemoryEpoch()
+	if reason := s.memoryReason(policy, s.residentRSS(), true); reason != "" {
+		s.stop()
+		fail(w, 409, reason)
+		return
+	}
 	arg := map[string]any{"id": q.ID, "op": "listen", "mode": q.Mode, "threshold": p.Threshold, "silence": p.Silence, "maximum": p.Maximum, "language": p.Language}
 	need := 2100
-	limit := min(4096, policy.TotalMiB)
+	limit := policy.capacity()
 	speak := q.Mode == "speak"
 	resident := !speak
 	if speak {
@@ -469,7 +475,7 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 			need = 4352
 			arg["compact"] = true
 		}
-		limit = min(policy.TotalMiB, s.modelPolicy(m).LimitMiB)
+		limit = policy.capacity()
 		lower := strings.ToLower(q.Text)
 		hasRU := strings.ContainsAny(lower, "абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
 		hasEN := strings.ContainsAny(lower, "abcdefghijklmnopqrstuvwxyz")
@@ -479,12 +485,12 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 			resident = true
 		}
 	}
-	free := func() int { return physicalMiB()*sysFreePct()/100 - policy.ReserveMiB }
+	free := func() int { return s.availableMiB(policy) }
 	warmSpeech := 0
 	if spid := s.speechPID(); spid > 0 {
 		if resident {
 			warmSpeech = int(runtimeRSS(spid))
-		} else if free() < need {
+		} else if free() < need || int(runtimeRSS(spid))+need > limit {
 			s.stopSpeech()
 			for i := 0; i < 4 && free() < need && r.Context().Err() == nil; i++ {
 				time.Sleep(100 * time.Millisecond)
@@ -497,11 +503,11 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 	if a != nil {
 		model, _ := s.find(a.Model)
 		_, _, chat := estimates(model, a.Context)
-		if max(chat, int(runtimeRSS(a.PID)))+need > policy.TotalMiB || free()+warmSpeech < need {
+		if max(chat, int(runtimeRSS(a.PID)))+need > policy.capacity() || free()+warmSpeech < need {
 			if !resident && s.speechPID() > 0 {
 				s.stopSpeech()
 			}
-			if max(chat, int(runtimeRSS(a.PID)))+need > policy.TotalMiB || free()+warmSpeech < need {
+			if max(chat, int(runtimeRSS(a.PID)))+need > policy.capacity() || free()+warmSpeech < need {
 				s.mu.Lock()
 				cur := s.active
 				s.active = nil
@@ -518,7 +524,7 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if limit < need || free()+warmSpeech < need {
-		fail(w, 409, "Недостаточно RAM с учётом резерва. Закройте тяжёлые задачи или выберите меньшую модель.")
+		fail(w, 409, "Недостаточно памяти в общем бюджете RAM и swap. Закройте тяжёлые задачи или выберите меньшую модель.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -637,14 +643,17 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 				total := rss
 				if a != nil {
 					total += runtimeRSS(a.PID)
+					if a.Cmd != nil && a.Cmd.Process != nil {
+						total += runtimeRSS(a.Cmd.Process.Pid)
+					}
 				}
 				if !resident {
 					if spid := s.speechPID(); spid > 0 {
 						total += runtimeRSS(spid)
 					}
 				}
-				if rss > float64(limit) || total > float64(policy.TotalMiB) || (n%5 == 0 && free() < 0) {
-					res.reason = "Достигнут резерв памяти"
+				if reason := s.memoryReason(policy, total, n%5 == 0); reason != "" {
+					res.reason = reason
 					cancel()
 					return
 				}
@@ -696,7 +705,11 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
+	if res.reason == "" {
+		res.reason = s.memoryReason(policy, max(res.peak, s.residentRSS()), true)
+	}
 	if res.reason != "" {
+		s.stop()
 		stream(w, map[string]any{"type": "error", "error": res.reason})
 		return
 	}

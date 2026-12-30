@@ -133,6 +133,33 @@ func sysFreePct() int {
 	}
 	return 50
 }
+func swapUsageMiB() int {
+	// SystemPageFileInformation reports current pagefile usage in pages for
+	// each pagefile. Query read-only; unsupported platforms fail closed.
+	proc := syscall.NewLazyDLL("ntdll.dll").NewProc("NtQuerySystemInformation")
+	buf := make([]byte, 65536)
+	var needed uint32
+	r, _, _ := proc.Call(18, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
+	if uint32(r) != 0 {
+		return -1
+	}
+	used := uint64(0)
+	for off := 0; ; {
+		if off+16 > len(buf) {
+			return -1
+		}
+		next := *(*uint32)(unsafe.Pointer(&buf[off]))
+		used += uint64(*(*uint32)(unsafe.Pointer(&buf[off+8])))
+		if next == 0 {
+			break
+		}
+		if next < 16 || int(next) > len(buf)-off {
+			return -1
+		}
+		off += int(next)
+	}
+	return int(used * uint64(os.Getpagesize()) >> 20)
+}
 func runtimeRSS(pid int) float64 {
 	if pid <= 0 {
 		return 0

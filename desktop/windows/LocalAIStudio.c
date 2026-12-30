@@ -186,7 +186,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     wc.lpszClassName = L"LocalAIStudioHost";
     wc.hbrBackground = CreateSolidBrush(RGB(42, 41, 48));
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Local AI Studio 0.5.1 (Close to stop local backend)",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Local AI Studio 0.5.2 (Close to stop local backend)",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 460, 140, NULL, NULL, hInst, NULL);
     ShowWindow(hwnd, SW_SHOWNORMAL);

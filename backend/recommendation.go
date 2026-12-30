@@ -44,7 +44,7 @@ type Recommendation struct {
 func roundUp(n, unit int) int { return ((n + unit - 1) / unit) * unit }
 func recommend(m Model, mp ModelPolicy, p Policy, u UsageStat, physical, freePct int) Recommendation {
 	r := Recommendation{UsageStat: u}
-	r.SafeBudgetMiB = min(p.TotalMiB, physical-p.ReserveMiB)
+	r.SafeBudgetMiB = min(p.TotalMiB, physical) + p.swapAllowance()
 	// Availability is dynamic. Only use it to cap what could be activated right now in the UI;
 	// recommend based on policy/physical budget, not a flapping free-memory sample.
 	context := mp.Context

@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.1"
+const AppVersion = "0.5.2"
 
 type Model struct {
 	ID        string   `json:"id"`
@@ -89,6 +89,9 @@ type Studio struct {
 	db                                                          *DB
 	policy                                                      Policy
 	policyMu                                                    sync.Mutex
+	memoryMu                                                    sync.Mutex
+	swapBaseline                                                int
+	swapObserved                                                bool
 }
 type Message struct {
 	Role    string `json:"role"`
@@ -242,13 +245,16 @@ func (s *Studio) stopModel() {
 func (s *Studio) stop() {
 	s.stopSpeech()
 	s.stopModel()
+	s.memoryMu.Lock()
+	s.swapObserved = false
+	s.memoryMu.Unlock()
 }
 func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	s.mu.Lock()
 	a := s.active
 	s.mu.Unlock()
 	mp := s.modelPolicy(m)
-	if a != nil && a.Model == m.ID && a.Context == mp.Context && a.Mapping == mp.Mapping {
+	if a != nil && a.Model == m.ID && a.Context == mp.Context && a.Mapping {
 		select {
 		case <-a.Done:
 			s.stopModel()
@@ -261,7 +267,7 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 		return nil, false, errors.New("Сначала скачайте GGUF")
 	}
 	key := secret()
-	cmd := exec.Command(s.python, s.worker, "serve", "--model", m.Path, "--llama", s.llama, "--key", key, "--context", strconv.Itoa(mp.Context), "--mapping", strconv.FormatBool(mp.Mapping))
+	cmd := exec.Command(s.python, s.worker, "serve", "--model", m.Path, "--llama", s.llama, "--key", key, "--context", strconv.Itoa(mp.Context), "--mapping", "true")
 	device, layers := s.chatDevice(m)
 	cmd.Args = append(cmd.Args, "--device", device, "--layers", layers)
 	log, _ := os.OpenFile(filepath.Join(s.data, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
@@ -276,7 +282,7 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	if e = cmd.Start(); e != nil {
 		return nil, false, e
 	}
-	a = &Runtime{Model: m.ID, Context: mp.Context, Mapping: mp.Mapping, Key: key, Cmd: cmd, Done: make(chan struct{})}
+	a = &Runtime{Model: m.ID, Context: mp.Context, Mapping: true, Key: key, Cmd: cmd, Done: make(chan struct{})}
 	ready := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(stdout)
@@ -310,6 +316,10 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	s.active = a
 	s.lastUsed = time.Now()
 	s.mu.Unlock()
+	if reason := s.memoryReason(s.getPolicy(), s.residentRSS(), true); reason != "" {
+		s.stop()
+		return nil, false, errors.New(reason)
+	}
 	return a, true, nil
 }
 func (s *Studio) lock(w http.ResponseWriter) bool {
@@ -476,14 +486,7 @@ func (s *Studio) chat(w http.ResponseWriter, r *http.Request) {
 				if rss > peak {
 					peak = rss
 				}
-				if rss > float64(limit) {
-					reason = "Runtime RSS превысил лимит"
-				} else if ticks%3 == 0 {
-					free := sysFreePct()
-					if free >= 0 && physicalMiB()*free/100 < s.getPolicy().ReserveMiB {
-						reason = "Системная память достигла резерва"
-					}
-				}
+				reason = s.memoryReason(s.getPolicy(), s.residentRSS(), ticks%3 == 0)
 				if reason != "" {
 					cancel()
 					monitorDone <- monitorResult{peak, reason}
@@ -590,6 +593,7 @@ func (s *Studio) chat(w http.ResponseWriter, r *http.Request) {
 		v := finishMonitor()
 		msg := sc.Err().Error()
 		if v.reason != "" {
+			s.stop()
 			msg = v.reason
 		}
 		stream(w, map[string]any{"type": "error", "error": msg})
@@ -602,7 +606,11 @@ func (s *Studio) chat(w http.ResponseWriter, r *http.Request) {
 	rss := runtimeRSS(a.PID)
 	sample := finishMonitor()
 	peak := int(max(sample.peak, rss) + 0.999)
+	if sample.reason == "" {
+		sample.reason = s.memoryReason(s.getPolicy(), s.residentRSS(), true)
+	}
 	if sample.reason != "" {
+		s.stop()
 		stream(w, map[string]any{"type": "error", "error": sample.reason})
 		return
 	}
@@ -743,14 +751,7 @@ loop:
 			ticks++
 			rss := runtimeRSS(cmd.Process.Pid)
 			peak = max(peak, rss)
-			if rss > float64(mediaLimit) {
-				reason = "Runtime RSS превысил лимит"
-			} else if ticks%3 == 0 {
-				free := sysFreePct()
-				if free >= 0 && physicalMiB()*free/100 < s.getPolicy().ReserveMiB {
-					reason = "Системная память достигла резерва"
-				}
-			}
+			reason = s.memoryReason(s.getPolicy(), rss, ticks%3 == 0)
 			if reason != "" {
 				cancel()
 				runErr = <-wait
@@ -758,7 +759,10 @@ loop:
 			}
 		}
 	}
-	if runErr != nil {
+	if reason == "" {
+		reason = s.memoryReason(s.getPolicy(), peak, true)
+	}
+	if runErr != nil || reason != "" {
 		os.Remove(out)
 		if reason == "" {
 			reason = "Локальная генерация завершилась ошибкой; см. media.log"
@@ -985,7 +989,7 @@ func (s *Studio) offload(now time.Time) {
 		return
 	default:
 	}
-	if now.Sub(last) >= idleLimit {
+	if now.Sub(last) >= idleLimit || s.memoryReason(s.getPolicy(), s.residentRSS(), true) != "" {
 		s.stop()
 	}
 }

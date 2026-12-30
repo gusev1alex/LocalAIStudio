@@ -1,5 +1,5 @@
 param(
-    [string]$OutDir = "$PSScriptRoot\..\artifacts\v051\windows-amd64"
+    [string]$OutDir = "$PSScriptRoot\..\artifacts\v052\windows-amd64"
 )
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path "$PSScriptRoot\.."
@@ -35,5 +35,5 @@ Copy-Item (Join-Path $Root "python\worker.py") $Res -Force
 Copy-Item (Join-Path $Root "python\voice.py") $Res -Force
 Copy-Item (Join-Path $Root "scripts\runtime.py") $Res -Force
 Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.md") $Res -Force
-Set-Content -Path (Join-Path $Res "studio-version.txt") -Value "0.5.1" -Encoding ASCII
+Set-Content -Path (Join-Path $Res "studio-version.txt") -Value "0.5.2" -Encoding ASCII
 Write-Host "Built Windows x64 bundle at $Bundle"

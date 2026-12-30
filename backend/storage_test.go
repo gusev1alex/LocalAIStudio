@@ -67,8 +67,8 @@ func TestPolicyBounds(t *testing.T) {
 	if e := validPolicy(p); e != nil {
 		t.Fatal(e)
 	}
-	p.ReserveMiB = 1
+	p.TotalMiB = 1
 	if validPolicy(p) == nil {
-		t.Fatal("unsafe reserve allowed")
+		t.Fatal("invalid RAM limit allowed")
 	}
 }

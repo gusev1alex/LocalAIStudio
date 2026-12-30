@@ -580,18 +580,61 @@ func (s *Studio) callAgentLLM(ctx context.Context, modelID string, messages []Me
 		"response_format": map[string]string{"type": "json_object"},
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", rt.Port), bytes.NewReader(body))
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	monitored := make(chan string, 1)
+	go func() {
+		tick := time.NewTicker(400 * time.Millisecond)
+		defer tick.Stop()
+		n := 0
+		for {
+			select {
+			case <-requestCtx.Done():
+				monitored <- ""
+				return
+			case <-tick.C:
+				n++
+				if reason := s.memoryReason(s.getPolicy(), s.residentRSS(), n%3 == 0); reason != "" {
+					monitored <- reason
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	finish := func() string {
+		cancel()
+		reason := <-monitored
+		if reason == "" {
+			reason = s.memoryReason(s.getPolicy(), s.residentRSS(), true)
+		}
+		if reason != "" {
+			s.stop()
+		}
+		return reason
+	}
+	req, err := http.NewRequestWithContext(requestCtx, "POST", fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", rt.Port), bytes.NewReader(body))
 	if err != nil {
+		_ = finish()
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+rt.Key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		if reason := finish(); reason != "" {
+			return "", errors.New(reason)
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if reason := finish(); reason != "" {
+		return "", errors.New(reason)
+	}
+	if readErr != nil {
+		return "", readErr
+	}
 	if resp.StatusCode != 200 {
 		return "", fmt.Errorf("Runtime HTTP %d: %s", resp.StatusCode, string(raw))
 	}
