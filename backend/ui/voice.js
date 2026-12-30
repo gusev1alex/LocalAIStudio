@@ -1,8 +1,9 @@
 // Conversation uses the same composer / SQLite transaction as the text screen.
 window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refresh,goChat})=>{
- let cfg,access='',devices=[],current=null,ac=null,live=false,preview=null,voiceEdit='',promptEdit='',status='Готов к разговору',busySave=false
+ let cfg,access='',devices=[],current=null,ac=null,live=false,preview=null,voiceEdit='',promptEdit='',status='Готов к разговору',busySave=false,recordingPreset=null,recordedFile=null,recordedURL=''
  const post=(path,obj,signal)=>api('/api/voice/'+path,{method:'POST',body:JSON.stringify(obj),signal})
- const mic=(action,v)=>window.webkit?.messageHandlers.mic.postMessage({action,id:v?.id||'',device:cfg?.Device||''})
+ const nativeMic=()=>!!window.webkit?.messageHandlers?.mic
+ const mic=(action,v)=>{if(nativeMic())return window.webkit.messageHandlers.mic.postMessage({action,id:v?.id||'',device:cfg?.Device||''});if(action==='permission')return webPermission(true);if(action==='status')return webPermission(false);if(action==='start')return startWebTurn(v);if(action==='stop')return closeWebPreset(v)}
  const b64=bytes=>{let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
  const bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
  const uuid=()=>crypto.randomUUID?.()||Date.now().toString()+Math.random().toString(36)
@@ -18,7 +19,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   $('#voiceFinish').hidden=!current?.recording
   $('#voiceStart').hidden=!!current
   $('#voicePTT').hidden=!!current&&!(current.mode==='ptt'&&!current.ended)
-  $('#voiceStart').disabled=$('#voicePTT').disabled=access!=='yes'||busySave
+  $('#voiceStart').disabled=$('#voicePTT').disabled=access!=='yes'||busySave||!!recordingPreset
   $('#voiceInterrupt').hidden=!current||current.recording||!current.canInterrupt||access!=='yes'
   $('#voicePanel').disabled=!!current||busySave
   $('#voiceLog').innerHTML=conversation()
@@ -29,7 +30,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   if(!$('#grant'))return
   $('#grant').textContent=access==='yes'?'Обновить входы':access==='denied'?'Проверить доступ':access==='test'?'Демо без микрофона':'Разрешить микрофон'
   $('#grant').disabled=access==='test'
-  if(access==='denied')state('macOS → Конфиденциальность и безопасность → Микрофон')
+  if(access==='denied')state(nativeMic()?'macOS → Конфиденциальность и безопасность → Микрофон':'Разрешите микрофон в настройках браузера')
   const list=devices.map(x=>({ID:x.id,Name:x.name}))
   if(cfg.Device&&!selected(list,cfg.Device))list.push({ID:cfg.Device,Name:'Вход недоступен'})
   $('#voiceDevice').innerHTML=options(list,cfg.Device,'Системный вход')
@@ -37,6 +38,11 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
  }
  function microphone(e){
   if(e.access){access=e.access;devices=e.devices;permission();return}
+  if(recordingPreset&&e.id===recordingPreset.id){
+   if(e.error){cancelPreset(e.error);return}
+   if(e.pcm){addPresetPCM(bytes(e.pcm));return}
+   if(e.recorded){completePreset();return}
+  }
   const v=current
   if(!v||e.id!==v.id||!v.recording)return
   if(e.error)return stop(e.error)
@@ -47,6 +53,92 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
    $('#voiceMeter').value=Math.min(1,Math.sqrt(level/a.length)/10000)
    frame(v,{pcm:e.pcm})
   }
+ }
+
+ function clearRecorded(){
+  recordedFile=null;if(recordedURL)URL.revokeObjectURL(recordedURL);recordedURL='';
+  if($('#previewRecorded'))$('#previewRecorded').hidden=true
+ }
+ function addPresetPCM(chunk){
+  const v=recordingPreset;if(!v||!chunk.length)return;
+  // Browser retains a list of small PCM blocks rather than repeatedly copying it.
+  v.parts.push(chunk);v.size+=chunk.byteLength;
+  if($('#presetRecordStatus'))$('#presetRecordStatus').textContent='Запись… '+(v.size/32000).toFixed(1)+' с'
+ }
+ function wavFile(parts,size){
+  if(size<=0||size>0xffffffff-36)throw Error('Размер превышает границу формата RIFF WAV; сохраните несколько записей.')
+  const h=new ArrayBuffer(44),d=new DataView(h),t=(o,s)=>[...s].forEach((x,i)=>d.setUint8(o+i,x.charCodeAt(0)));
+  t(0,'RIFF');d.setUint32(4,size+36,true);t(8,'WAVE');t(12,'fmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);d.setUint32(24,16000,true);d.setUint32(28,32000,true);d.setUint16(32,2,true);d.setUint16(34,16,true);t(36,'data');d.setUint32(40,size,true);
+  return new File([h,...parts],'voice-'+Date.now()+'.wav',{type:'audio/wav'})
+ }
+ function presetControls(active){
+  if($('#recordPreset'))$('#recordPreset').hidden=active
+  if($('#finishPreset'))$('#finishPreset').hidden=!active
+  if($('#savePreset'))$('#savePreset').disabled=active
+  if($('#presetPick'))$('#presetPick').disabled=active
+  if($('#wavFile'))$('#wavFile').disabled=active
+  update()
+ }
+ function closeWebPreset(v){
+  if(!v)return;for(const key of ['processor','source','silent']){try{v[key]?.disconnect()}catch{}v[key]=null}
+  v.stream?.getTracks().forEach(t=>t.stop());v.stream=null;v.context?.close().catch(()=>{});v.context=null;
+ }
+ function cancelPreset(msg='Запись отменена'){
+  const v=recordingPreset;if(!v)return;recordingPreset=null;clearTimeout(v.finishTimer);
+  if(nativeMic())mic('stop',v);else closeWebPreset(v);
+  presetControls(false);if($('#presetRecordStatus'))$('#presetRecordStatus').textContent=msg
+ }
+ function completePreset(){
+  const v=recordingPreset;if(!v)return;recordingPreset=null;clearTimeout(v.finishTimer);
+  if(!nativeMic())closeWebPreset(v);presetControls(false);
+  try{clearRecorded();recordedFile=wavFile(v.parts,v.size);recordedURL=URL.createObjectURL(recordedFile);$('#wavFile').value='';$('#previewRecorded').hidden=false;$('#presetRecordStatus').textContent='Готово: '+(v.size/32000).toFixed(1)+' с, '+(recordedFile.size/1048576).toFixed(2)+' МиБ WAV';if(!$('#presetName').value)$('#presetName').value='Мой голос';}
+  catch(e){toast(e.message)}
+ }
+ async function webPermission(request){
+  if(!navigator.mediaDevices?.getUserMedia){access='denied';permission();return}
+  try{
+   if(request){const stream=await navigator.mediaDevices.getUserMedia({audio:true});stream.getTracks().forEach(x=>x.stop());access='yes'}
+   else if(navigator.permissions?.query){const p=await navigator.permissions.query({name:'microphone'});access=p.state==='granted'?'yes':p.state==='denied'?'denied':'ask'}
+   devices=(await navigator.mediaDevices.enumerateDevices()).filter(x=>x.kind==='audioinput').map(x=>({id:x.deviceId,name:x.label||'Микрофон'}));
+  }catch(e){access='denied';if(request)toast(e.message)}
+  permission()
+ }
+ function webAudioOptions(){return {channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false,...(cfg?.Device?{deviceId:{exact:cfg.Device}}:{})}}
+ async function startWebTurn(v){
+  try{
+   v.stream=await navigator.mediaDevices.getUserMedia({audio:webAudioOptions()});if(current!==v||!v.recording){closeWebPreset(v);return}
+   v.context=new AudioContext({sampleRate:16000});await v.context.resume();if(current!==v||!v.recording){closeWebPreset(v);return}
+   v.source=v.context.createMediaStreamSource(v.stream);v.processor=v.context.createScriptProcessor(4096,1,1);v.silent=v.context.createGain();v.silent.gain.value=0;
+   v.processor.onaudioprocess=e=>{if(current!==v||!v.recording)return;const data=e.inputBuffer.getChannelData(0),rate=v.context.sampleRate;let out=new Int16Array(Math.floor(data.length*16000/rate));for(let i=0;i<out.length;i++){const pos=i*rate/16000,j=Math.floor(pos),f=pos-j;out[i]=Math.round(Math.max(-1,Math.min(1,data[j]*(1-f)+data[Math.min(j+1,data.length-1)]*f))*32767)}microphone({id:v.id,pcm:b64(new Uint8Array(out.buffer))})};
+   v.source.connect(v.processor);v.processor.connect(v.silent);v.silent.connect(v.context.destination)
+  }catch(e){if(current===v)stop(e.message)}
+ }
+ async function startPreset(){
+  if(current||busySave||recordingPreset)return;preview?.pause();clearRecorded();
+  const v=recordingPreset={id:uuid(),parts:[],size:0};presetControls(true);
+  try {
+   if(nativeMic()){if(access!=='yes'){cancelPreset('Разрешите микрофон и нажмите запись снова');mic('permission');return}mic('startPreset',v)}
+   else{
+    if(!navigator.mediaDevices?.getUserMedia)throw Error('Микрофон недоступен. Разрешите его в браузере.')
+    v.stream=await navigator.mediaDevices.getUserMedia({audio:webAudioOptions()});
+    if(recordingPreset!==v){closeWebPreset(v);return}
+    v.context=new AudioContext({sampleRate:16000});await v.context.resume();
+    if(recordingPreset!==v){closeWebPreset(v);return}
+    v.source=v.context.createMediaStreamSource(v.stream);v.processor=v.context.createScriptProcessor(4096,1,1);v.silent=v.context.createGain();v.silent.gain.value=0;
+    v.processor.onaudioprocess=e=>{
+     if(recordingPreset!==v)return;const data=e.inputBuffer.getChannelData(0),rate=v.context.sampleRate;
+     const count=Math.floor(data.length*16000/rate),out=new Int16Array(count);
+     for(let i=0;i<count;i++){const pos=i*rate/16000,j=Math.floor(pos),f=pos-j;const x=data[j]*(1-f)+(data[Math.min(j+1,data.length-1)]||0)*f;out[i]=Math.round(Math.max(-1,Math.min(1,x))*32767)}
+     addPresetPCM(new Uint8Array(out.buffer))
+    };v.source.connect(v.processor);v.processor.connect(v.silent);v.silent.connect(v.context.destination)
+   }
+   if($('#presetRecordStatus'))$('#presetRecordStatus').textContent='Запись началась…'
+  }catch(e){cancelPreset(e.message);toast(e.message)}
+ }
+ function finishPreset(){
+  const v=recordingPreset;if(!v)return;
+  if(nativeMic()){mic('finishPreset',v);v.finishTimer=setTimeout(()=>{if(recordingPreset===v)completePreset()},1500)}
+  else completePreset()
  }
  function frame(v,data){
   if(v.queue++>16)return stop('Перегрузка записи. Повторите фразу.')
@@ -128,7 +220,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   if(!terminal)throw Error('Локальный процесс прерван')
  }
   async function start(mode,test=null){
-  if(current||busySave)return
+  if(current||busySave||recordingPreset)return
   preview?.pause()
   const v=current={offline:[],mode,id:uuid(),abort:new AbortController(),nodes:new Set(),count:0,samples:0,next:0,pending:Promise.resolve(),queue:0,rss:{},test:!!test}
   let again=false,report={}
@@ -189,7 +281,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   return report
  }
  async function persist(action){
-  if(current||busySave)return
+  if(current||busySave||recordingPreset)return
   busySave=true;preview?.pause();update()
   try{
    cfg=action instanceof FormData?await api('/api/voice/presets',{method:'POST',body:action}):await post('presets',action)
@@ -216,6 +308,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   $('#wavFields').hidden=!isVoice
   $('#presetText').placeholder=isVoice?'Дословная расшифровка WAV для продолжения (необязательно)':'Как должна отвечать модель?'
   const fill=()=>{
+   cancelPreset();clearRecorded();
    const p=selected(items,pick.value)
    $('#presetName').value=p?.Name||'';$('#presetText').value=p?.Text||''
    $('#wavFile').value='';$('#agree').checked=false;$('#removePreset').hidden=!p;$('#preview').hidden=!p||!isVoice
@@ -223,12 +316,15 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
    preview?.pause()
   }
   pick.onchange=fill;fill()
+  $('#recordPreset').onclick=startPreset;$('#finishPreset').onclick=finishPreset;
+  $('#previewRecorded').onclick=()=>{if(recordedURL){preview?.pause();preview=new Audio(recordedURL);preview.play().catch(e=>toast(e.message))}}
+  $('#wavFile').onchange=()=>{clearRecorded();$('#presetRecordStatus').textContent=$('#wavFile').files[0]?.name||'Запишите голос или выберите WAV.'}
   $('#preview').onclick=()=>{if(preview&&!preview.paused){preview.pause();return}preview=new Audio('/api/voice/presets?preview='+encodeURIComponent(pick.value));preview.play().catch(e=>toast(e.message))}
   $('#savePreset').onclick=async()=>{
    let item={Action:'prompt',ID:pick.value,Name:$('#presetName').value,Text:$('#presetText').value}
    if(isVoice){
     const f=new FormData();f.append('id',item.ID);f.append('name',item.Name);f.append('text',item.Text)
-    const file=$('#wavFile').files[0]
+    const file=recordedFile||$('#wavFile').files[0]
     if(file){f.append('reference',file);f.append('consent',$('#agree').checked?'yes':'no')}
     item=f
    }
@@ -242,6 +338,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
  }
  function render(){
   const el=$('#content')
+  if(recordingPreset&&el.querySelector('#presetEditor')){update();return}
   if(!cfg){el.textContent='Загружаю настройки…';api('/api/voice/presets').then(p=>{cfg=p;if(el.textContent==='Загружаю настройки…')render()}).catch(e=>toast(e.message));return}
   el.innerHTML=window.voiceMarkup
   $('#voiceLoop').checked=!cfg.SingleTurn
@@ -272,10 +369,10 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   $('#showVoices').onclick=()=>{voiceEdit=selected(cfg.Voices,cfg.Voice)?.ID||'';edit('voice')}
   $('#showPrompts').onclick=()=>{promptEdit=cfg.VoicePrompt;edit('prompt')}
   $('#backChat').onclick=goChat
-  $('#closeEditor').onclick=()=>{preview?.pause();$('#presetEditor').hidden=true}
+  $('#closeEditor').onclick=()=>{cancelPreset();clearRecorded();preview?.pause();$('#presetEditor').hidden=true}
   permission();mic('status')
  }
- return {render,microphone,update,active:()=>!!current,leave:()=>{preview?.pause();stop()},async init(){
+ return {render,microphone,update,active:()=>!!current||!!recordingPreset,leave:()=>{cancelPreset();clearRecorded();preview?.pause();stop()},async init(){
   if(!cfg)cfg=await api('/api/voice/presets')
   return cfg
  },async setModel(id){

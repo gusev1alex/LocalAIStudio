@@ -32,12 +32,18 @@ final class Microphone: NSObject, WKScriptMessageHandler, AVCaptureAudioDataOutp
             return
         }
         let id=q["id"] ?? ""
-        if action=="stop" {queue.async{if self.token==id{self.stop()}};return}
-        guard action=="start", !disabled, !id.isEmpty,
+        if action=="stop" || action=="finishPreset" {queue.async{
+            if self.token==id {
+                if action=="finishPreset" && !self.pcm.isEmpty {self.emit(["id":id,"pcm":self.pcm.base64EncodedString()])}
+                self.stop()
+                if action=="finishPreset" {self.emit(["id":id,"recorded":true])}
+            }
+        };return}
+        guard (action=="start" || action=="startPreset"), !disabled, !id.isEmpty,
               AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {
             emit(["id":id,"error":"Разрешите доступ к микрофону"]);return
         }
-        queue.async { self.start(q["device"] ?? "",id) }
+        queue.async { self.start(q["device"] ?? "",id,action=="startPreset") }
     }
     private func devices()->[AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(deviceTypes:[.microphone,.external],mediaType:.audio,position:.unspecified).devices
@@ -57,7 +63,7 @@ final class Microphone: NSObject, WKScriptMessageHandler, AVCaptureAudioDataOutp
     private func fail(_ message:String){
         emit(["id":token,"error":message]);stop()
     }
-    private func start(_ uid:String,_ id:String){
+    private func start(_ uid:String,_ id:String,_ preset:Bool){
         stop();token=id
         guard let d=uid.isEmpty ? AVCaptureDevice.default(for:.audio) : devices().first(where:{$0.uniqueID==uid}) else{
             fail("Микрофон не найден. Обновите список устройств.");return
@@ -73,9 +79,9 @@ final class Microphone: NSObject, WKScriptMessageHandler, AVCaptureAudioDataOutp
             session=capture;source=out
             capture.startRunning()
             if !capture.isRunning{fail("Не удалось запустить микрофон");return}
-            queue.asyncAfter(deadline:.now()+45){[weak self] in
+            if !preset {queue.asyncAfter(deadline:.now()+45){[weak self] in
                 if self?.token==id{self?.fail("Запись остановлена по таймауту")}
-            }
+            }}
         } catch {fail(error.localizedDescription)}
     }
     func captureOutput(_ output:AVCaptureOutput,didOutput sample:CMSampleBuffer,from connection:AVCaptureConnection){

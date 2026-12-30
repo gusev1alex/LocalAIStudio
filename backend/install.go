@@ -205,8 +205,16 @@ func verifyPackage(mBytes, sig, raw []byte, pub ed25519.PublicKey, version, plat
 			expected[p] = true
 		}
 	}
+	extraSeen := map[string]bool{}
 	for _, f := range zr.File {
 		p, ok := strings.CutPrefix(f.Name, bundleName()+"/")
+		if runtime.GOOS == "darwin" && ok && (p == "Contents/Resources/LocalAIStudio.icns" || p == "Contents/Resources/MetalFXUpscale") && f.Mode().IsRegular() {
+			if extraSeen[p] {
+				return errors.New("Повтор файла в ZIP")
+			}
+			extraSeen[p] = true
+			continue
+		}
 		if !ok || !expected[p] || !f.Mode().IsRegular() {
 			return errors.New("Неожиданный файл в ZIP")
 		}

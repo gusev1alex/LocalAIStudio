@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+ <defs>
+  <linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4c3a78"/><stop offset=".48" stop-color="#2a2143"/><stop offset="1" stop-color="#161423"/></linearGradient>
+  <radialGradient id="light" cx=".23" cy=".14" r=".91"><stop stop-color="#9376fa" stop-opacity=".85"/><stop offset="1" stop-color="#4a2d8d" stop-opacity="0"/></radialGradient>
+  <linearGradient id="wave" x1="0" y1="1" x2="1" y2=".1"><stop stop-color="#6e42f5"/><stop offset=".38" stop-color="#a879ff"/><stop offset=".73" stop-color="#f0ddff"/><stop offset="1" stop-color="#a78bff"/></linearGradient>
+  <linearGradient id="wave2" x1="0" y1=".9" x2="1" y2=".1"><stop stop-color="#7042dd"/><stop offset=".38" stop-color="#bd91ff"/><stop offset="1" stop-color="#f8ebff"/></linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#e6d9ff" stop-opacity=".65"/><stop offset="1" stop-color="#74629d" stop-opacity=".2"/></linearGradient>
+  <clipPath id="tile"><rect x="104" y="104" width="816" height="816" rx="188"/></clipPath>
+  <filter id="soft" x="-.2" y="-.2" width="1.4" height="1.4"><feGaussianBlur stdDeviation="22"/></filter>
+ </defs>
+ <rect x="112" y="126" width="800" height="800" rx="184" fill="#100b21" opacity=".58" filter="url(#soft)"/>
+ <g clip-path="url(#tile)">
+  <rect x="104" y="104" width="816" height="816" fill="url(#base)"/>
+  <rect x="104" y="104" width="816" height="816" fill="url(#light)"/>
+  <path d="M92 700 C226 720 317 675 415 528 C528 357 624 308 778 287 C845 278 899 255 945 222" stroke="#9970ff" stroke-width="92" fill="none" opacity=".29" filter="url(#soft)"/>
+  <path d="M97 714 C243 740 334 670 431 516 C536 347 636 310 771 298 C847 291 908 260 948 225" stroke="url(#wave)" stroke-width="52" stroke-linecap="round" fill="none"/>
+  <path d="M98 795 C245 820 363 754 472 585 C581 417 680 390 800 369 C859 359 910 327 951 294" stroke="url(#wave2)" stroke-width="31" stroke-linecap="round" fill="none" opacity=".85"/>
+  <path d="M99 631 C239 652 299 595 385 461 C482 314 581 240 741 225 C835 216 904 184 947 145" stroke="url(#wave2)" stroke-width="22" stroke-linecap="round" fill="none" opacity=".71"/>
+  <circle cx="744" cy="298" r="13" fill="#fff5ff"/>
+  <rect x="106" y="106" width="812" height="812" rx="186" fill="none" stroke="url(#edge)" stroke-width="4"/>
+ </g>
+</svg>

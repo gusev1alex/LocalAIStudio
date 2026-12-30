@@ -21,7 +21,7 @@ window.voiceMarkup=`<section class="vpage">
 <div id="presetEditor" hidden>
 <div class="vrow"><strong id="editorName"></strong><button id="closeEditor">Закрыть</button></div>
 <div class="vgrid"><label>Пресет<select id="presetPick"></select></label><label>Название<input id="presetName" maxlength="70"></label></div>
-<div id="wavFields"><input id="wavFile" type="file" accept=".wav,audio/wav" aria-label="PCM16 WAV 1–30 секунд"><p>PCM16 WAV · 1–30 с · до 12 МиБ. Для замены выберите новый файл.</p><label><input type="checkbox" id="agree"> У меня есть разрешение на использование этого голоса</label></div>
+<div id="wavFields"><input id="wavFile" type="file" accept=".wav,audio/wav" aria-label="PCM16 WAV"><div class="vactions"><button type="button" id="recordPreset">● Записать с микрофона</button><button type="button" id="finishPreset" hidden>■ Завершить запись</button><button type="button" id="previewRecorded" hidden>▶ Прослушать запись</button></div><p id="presetRecordStatus">PCM16 WAV · любая длительность. Запишите голос или выберите файл.</p><label><input type="checkbox" id="agree"> У меня есть разрешение на использование этого голоса</label></div>
 <textarea id="presetText" aria-label="Текст пресета" rows="4" maxlength="1800"></textarea>
 <div class="vactions"><button class="primary" id="savePreset">Сохранить</button><button id="preview">▶ Образец</button><button id="removePreset">Удалить</button></div>
 </div>

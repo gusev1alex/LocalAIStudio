@@ -334,10 +334,11 @@ def chunks(q):
     model = load_model(q["model"], lazy=True)
     # Quantize only the two language transformers on a constrained Mac.
     # Never write into model files or change the VAE.
-    if q.get("compact"):
+    bits=int(q.get("quant_bits",6 if q.get("compact") else 0))
+    if bits in (4,6,8):
         import mlx.nn as nn
         for net in (model.base_lm, model.residual_lm):
-            nn.quantize(net, group_size=64, bits=6,
+            nn.quantize(net, group_size=64, bits=bits,
                         class_predicate=lambda path, m: isinstance(m, nn.Linear)
                         and m.weight.shape[-1] % 64 == 0)
             mx.eval(net.parameters())

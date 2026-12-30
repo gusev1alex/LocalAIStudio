@@ -143,7 +143,7 @@ func TestIsolatedUpdateHelper(t *testing.T) {
 		return root
 	}
 	current := makeBundle("live", AppVersion)
-	next := "0.5.3"
+	next := "0.5.4"
 	candidate := makeBundle("new", next)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)

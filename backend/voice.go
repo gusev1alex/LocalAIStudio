@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -95,37 +96,85 @@ func lookup(items []preset, id string) *preset {
 	return nil
 }
 func (s *Studio) refPath(id string) string { return filepath.Join(s.data, "voices", id+".wav") }
-func wavOK(b []byte) bool {
-	if len(b) < 44 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" || int(binary.LittleEndian.Uint32(b[4:]))+8 != len(b) {
+
+// Validate the RIFF structure without reading the full WAV into RAM.
+// RIFF's 32-bit length and available disk are the only size constraints.
+func wavOK(b []byte) bool { return wavReaderOK(bytes.NewReader(b)) }
+func wavReaderOK(r io.ReadSeeker) bool {
+	end, err := r.Seek(0, io.SeekEnd)
+	if err != nil || end < 44 || end > int64(^uint32(0))+8 {
 		return false
 	}
-	hz, stride, n := 0, 0, 0
-	for i := 12; i+8 <= len(b); {
-		size := int(binary.LittleEndian.Uint32(b[i+4:]))
-		end := i + 8 + size
-		if end > len(b) {
+	if _, err = r.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	var head [12]byte
+	if _, err = io.ReadFull(r, head[:]); err != nil || string(head[:4]) != "RIFF" || string(head[8:]) != "WAVE" || int64(binary.LittleEndian.Uint32(head[4:]))+8 != end {
+		return false
+	}
+	var hz, stride int
+	var data int64
+	for off := int64(12); off+8 <= end; {
+		if _, err = r.Seek(off, io.SeekStart); err != nil {
 			return false
 		}
-		switch string(b[i : i+4]) {
+		var chunk [8]byte
+		if _, err = io.ReadFull(r, chunk[:]); err != nil {
+			return false
+		}
+		size := int64(binary.LittleEndian.Uint32(chunk[4:]))
+		next := off + 8 + size + size%2
+		if next > end {
+			return false
+		}
+		switch string(chunk[:4]) {
 		case "fmt ":
 			if size < 16 || hz != 0 {
 				return false
 			}
-			d := b[i+8 : end]
+			var d [16]byte
+			if _, err = io.ReadFull(r, d[:]); err != nil {
+				return false
+			}
 			hz = int(binary.LittleEndian.Uint32(d[4:]))
 			stride = 2 * int(binary.LittleEndian.Uint16(d[2:]))
-			if binary.LittleEndian.Uint16(d) != 1 || binary.LittleEndian.Uint16(d[14:]) != 16 || int(binary.LittleEndian.Uint16(d[12:])) != stride || stride < 2 || stride > 4 || hz < 8000 || hz > 96000 {
+			if binary.LittleEndian.Uint16(d[:]) != 1 || binary.LittleEndian.Uint16(d[14:]) != 16 || int(binary.LittleEndian.Uint16(d[12:])) != stride || stride < 2 || stride > 4 || hz < 8000 || hz > 96000 {
 				return false
 			}
 		case "data":
-			if hz == 0 || n != 0 {
+			if hz == 0 || data != 0 || size == 0 {
 				return false
 			}
-			n = size
+			data = size
 		}
-		i = end + size%2
+		off = next
+		if off == end {
+			break
+		}
+		if off+8 > end {
+			return false
+		}
 	}
-	return stride > 0 && n%stride == 0 && n >= hz*stride && n <= 30*hz*stride
+	return stride > 0 && data > 0 && data%int64(stride) == 0
+}
+
+// Multipart file content spills to disk; no fixed voice-length/byte cap.
+// Reject only if actual disk space is insufficient or WAV's format is invalid.
+func parseLocalMultipart(w http.ResponseWriter, r *http.Request, dir string) bool {
+	free := disk(dir)
+	if free == 0 {
+		fail(w, 507, "Нет свободного места для записи")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(free))
+	if e := r.ParseMultipartForm(1 << 20); e != nil {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		fail(w, 400, "Не удалось прочитать файл; проверьте свободное место и формат")
+		return false
+	}
+	return true
 }
 func (s *Studio) presets(w http.ResponseWriter, r *http.Request) {
 	s.voice.mu.Lock()
@@ -155,9 +204,7 @@ func (s *Studio) presets(w http.ResponseWriter, r *http.Request) {
 	}
 	var old, newFile string
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		r.Body = http.MaxBytesReader(w, r.Body, 13<<20)
-		if r.ParseMultipartForm(13<<20) != nil {
-			fail(w, 400, "Максимум 12 МиБ")
+		if !parseLocalMultipart(w, r, s.data) {
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
@@ -174,9 +221,12 @@ func (s *Studio) presets(w http.ResponseWriter, r *http.Request) {
 		file, _, err := r.FormFile("reference")
 		if err == nil {
 			defer file.Close()
-			data, err := io.ReadAll(io.LimitReader(file, (12<<20)+1))
-			if err != nil || len(data) > 12<<20 || !wavOK(data) || r.FormValue("consent") != "yes" {
-				fail(w, 400, "Нужен разрешённый PCM16 WAV 1–30 с, до 12 МиБ")
+			if !wavReaderOK(file) || r.FormValue("consent") != "yes" {
+				fail(w, 400, "Нужен непустой PCM16 WAV и разрешение на использование голоса")
+				return
+			}
+			if _, err = file.Seek(0, io.SeekStart); err != nil {
+				fail(w, 400, "Не удалось прочитать WAV")
 				return
 			}
 			if e = os.MkdirAll(filepath.Join(s.data, "voices"), 0700); e != nil {
@@ -191,8 +241,19 @@ func (s *Studio) presets(w http.ResponseWriter, r *http.Request) {
 			}
 			a.ID = secret()
 			newFile = s.refPath(a.ID)
-			if e = os.WriteFile(newFile, data, 0600); e != nil {
+			dest, err := os.OpenFile(newFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
 				fail(w, 500, "Не удалось сохранить образец")
+				return
+			}
+			_, err = io.Copy(dest, file)
+			if err == nil {
+				err = dest.Sync()
+			}
+			closeErr := dest.Close()
+			if err != nil || closeErr != nil {
+				os.Remove(newFile)
+				fail(w, 500, "Не удалось сохранить WAV; проверьте свободное место")
 				return
 			}
 		} else if a == nil || err != http.ErrMissingFile {
@@ -469,12 +530,10 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 			arg["path"] = s.refPath(a.ID)
 			arg["reference"] = a.Text
 		}
-		// Only the transformer layers use compact weights on 16 GiB machines.
-		_, _, need = estimates(m, 0)
-		if physicalMiB() <= 16384 {
-			need = 4352
-			arg["compact"] = true
-		}
+		// Only language transformers are quantized; the audio VAE is preserved.
+		bits := voxBits(s.modelPolicy(m).Quantization)
+		need = voxEstimate(bits)
+		arg["quant_bits"] = bits
 		limit = policy.capacity()
 		lower := strings.ToLower(q.Text)
 		hasRU := strings.ContainsAny(lower, "абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
@@ -502,6 +561,10 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if a != nil {
 		model, _ := s.find(a.Model)
+		effective, e := s.effectiveModel(model, s.modelPolicy(model))
+		if e == nil {
+			model = effective
+		}
 		_, _, chat := estimates(model, a.Context)
 		if max(chat, int(runtimeRSS(a.PID)))+need > policy.capacity() || free()+warmSpeech < need {
 			if !resident && s.speechPID() > 0 {

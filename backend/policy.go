@@ -12,7 +12,8 @@ import (
 )
 
 type ModelPolicy struct {
-	Context int `json:"context"`
+	Context      int    `json:"context"`
+	Quantization string `json:"quantization,omitempty"`
 }
 type Policy struct {
 	IdleMinutes int                    `json:"idle_minutes"`
@@ -130,6 +131,17 @@ func validPolicy(p Policy) error {
 		return fmt.Errorf("RAM: от 1024 МиБ до объёма устройства; swap: положительный лимит при включении; контекст 1–168 ч, выгрузка 1–240 минут")
 	}
 	for _, m := range p.Models {
+		if m.Quantization != "" && m.Quantization != "original" {
+			ok := m.Quantization == "MLX-4" || m.Quantization == "MLX-6" || m.Quantization == "MLX-8" || m.Quantization == "MLX-BF16"
+			for _, q := range quantTargets {
+				if q.name == m.Quantization {
+					ok = true
+				}
+			}
+			if !ok {
+				return fmt.Errorf("Неизвестный формат квантования")
+			}
+		}
 		if m.Context < 1024 || m.Context > 8192 || m.Context%1024 != 0 {
 			return fmt.Errorf("Контекст вне допустимого диапазона")
 		}
@@ -195,7 +207,14 @@ func (s *Studio) budget(m Model, warmRSS float64) (ModelPolicy, int, int, error)
 	mp := s.modelPolicy(m)
 	s.beginMemoryEpoch()
 	limit := p.capacity()
-	_, _, estimate := estimates(m, mp.Context)
+	effective, e := s.effectiveModel(m, mp)
+	if e != nil {
+		return mp, limit, 0, e
+	}
+	_, _, estimate := estimates(effective, mp.Context)
+	if m.ID == "vox" {
+		estimate = voxEstimate(voxBits(mp.Quantization))
+	}
 	speech := int(runtimeRSS(s.speechPID()))
 	if estimate+speech > limit {
 		return mp, limit, estimate, fmt.Errorf("Оценка %d МиБ (вместе с голосом %d) выше общего бюджета %d МиБ. Снизьте контекст или выберите меньшую модель", estimate, estimate+speech, limit)
@@ -253,9 +272,17 @@ func (s *Studio) resourceState() map[string]any {
 	s.storageMu.Unlock()
 	for _, m := range s.models {
 		mp := s.modelPolicy(m)
-		w, k, t := estimates(m, mp.Context)
-		_, _, floor := estimates(m, 1024)
-		items[m.ID] = map[string]any{"weight_mib": w, "kv_est_mib": k, "estimated_mib": t, "limit_mib": p.capacity(), "minimum_mib": floor, "context": mp.Context, "recommendation": recommend(m, mp, p, stats[m.ID], mem, 0)}
+		effective, e := s.effectiveModel(m, mp)
+		if e != nil {
+			effective = m
+		}
+		w, k, t := estimates(effective, mp.Context)
+		_, _, floor := estimates(effective, 1024)
+		if m.ID == "vox" {
+			t = voxEstimate(voxBits(mp.Quantization))
+			floor = voxEstimate(4)
+		}
+		items[m.ID] = map[string]any{"weight_mib": w, "kv_est_mib": k, "estimated_mib": t, "limit_mib": p.capacity(), "minimum_mib": floor, "context": mp.Context, "recommendation": recommend(effective, mp, p, stats[m.ID], mem, 0), "quantization": mp.Quantization, "quant_options": s.quantOptions(m, mp.Context)}
 	}
 	r["models"] = items
 	r["swap_growth_mib"] = s.swapGrowth()

@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.2"
+const AppVersion = "0.5.3"
 
 type Model struct {
 	ID        string   `json:"id"`
@@ -55,15 +55,16 @@ type Model struct {
 	Progress int64  `json:"progress"`
 }
 type Runtime struct {
-	Model   string        `json:"model"`
-	Port    int           `json:"port"`
-	PID     int           `json:"pid"`
-	Startup int           `json:"startup_ms"`
-	Key     string        `json:"-"`
-	Cmd     *exec.Cmd     `json:"-"`
-	Context int           `json:"context"`
-	Mapping bool          `json:"mapping"`
-	Done    chan struct{} `json:"-"`
+	Model        string        `json:"model"`
+	Port         int           `json:"port"`
+	PID          int           `json:"pid"`
+	Startup      int           `json:"startup_ms"`
+	Key          string        `json:"-"`
+	Cmd          *exec.Cmd     `json:"-"`
+	Context      int           `json:"context"`
+	Mapping      bool          `json:"mapping"`
+	Quantization string        `json:"quantization"`
+	Done         chan struct{} `json:"-"`
 }
 type Studio struct {
 	devices        map[string]string
@@ -179,7 +180,7 @@ func (s *Studio) catalog() []Model {
 			required := s.deps["torch"] && s.deps["diffusers"] && s.deps["PIL"] && s.deps["transformers"]
 			if len(m.files) > 0 {
 				available = complete
-				required = required && s.deps["mps"] && s.deps["safetensors"] && s.deps["accelerate"]
+				required = required && s.deps["safetensors"] && s.deps["accelerate"]
 			} else if m.Kind != "audio" {
 				_, e := os.Stat(filepath.Join(m.Path, "model_index.json"))
 				available = available && e == nil
@@ -254,7 +255,7 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	a := s.active
 	s.mu.Unlock()
 	mp := s.modelPolicy(m)
-	if a != nil && a.Model == m.ID && a.Context == mp.Context && a.Mapping {
+	if a != nil && a.Model == m.ID && a.Context == mp.Context && a.Mapping && a.Quantization == mp.Quantization {
 		select {
 		case <-a.Done:
 			s.stopModel()
@@ -266,8 +267,12 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	if _, ok := m.remaining(); !ok || !modelFile(m.Path) {
 		return nil, false, errors.New("Сначала скачайте GGUF")
 	}
+	effective, e := s.effectiveModel(m, mp)
+	if e != nil {
+		return nil, false, e
+	}
 	key := secret()
-	cmd := exec.Command(s.python, s.worker, "serve", "--model", m.Path, "--llama", s.llama, "--key", key, "--context", strconv.Itoa(mp.Context), "--mapping", "true")
+	cmd := exec.Command(s.python, s.worker, "serve", "--model", effective.Path, "--llama", s.llama, "--key", key, "--context", strconv.Itoa(mp.Context), "--mapping", "true")
 	device, layers := s.chatDevice(m)
 	cmd.Args = append(cmd.Args, "--device", device, "--layers", layers)
 	log, _ := os.OpenFile(filepath.Join(s.data, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
@@ -282,7 +287,7 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	if e = cmd.Start(); e != nil {
 		return nil, false, e
 	}
-	a = &Runtime{Model: m.ID, Context: mp.Context, Mapping: true, Key: key, Cmd: cmd, Done: make(chan struct{})}
+	a = &Runtime{Model: m.ID, Context: mp.Context, Mapping: true, Quantization: mp.Quantization, Key: key, Cmd: cmd, Done: make(chan struct{})}
 	ready := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(stdout)
@@ -624,9 +629,7 @@ func (s *Studio) generate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "POST only")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
-	if e := r.ParseMultipartForm(20 << 20); e != nil {
-		fail(w, 400, "Форма слишком большая")
+	if !parseLocalMultipart(w, r, s.data) {
 		return
 	}
 	if r.MultipartForm != nil {
@@ -666,7 +669,23 @@ func (s *Studio) generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, mediaLimit, mediaEstimate, e := s.budget(m, 0)
-	if e != nil {
+	var settings MediaSettings
+	if m.Kind == "photo" || m.Kind == "video" {
+		settings = mediaFromForm(r, m)
+		if e = settings.validate(m); e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+		mediaEstimate = settings.estimate(m, s.deps["mps"] || s.deps["torch_cuda"])
+		if mediaEstimate > mediaLimit || mediaEstimate > s.availableMiB(s.getPolicy()) {
+			fail(w, 409, fmt.Sprintf("Оценка %d МиБ выше доступной памяти/общего бюджета %d МиБ", mediaEstimate, mediaLimit))
+			return
+		}
+		if reason := s.memoryReason(s.getPolicy(), 0, true); reason != "" {
+			fail(w, 409, reason)
+			return
+		}
+	} else if e != nil {
 		fail(w, 409, e.Error())
 		return
 	}
@@ -688,6 +707,14 @@ func (s *Studio) generate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
+		if !wavReaderOK(file) {
+			fail(w, 400, "Нужен непустой PCM16 WAV")
+			return
+		}
+		if _, e = file.Seek(0, io.SeekStart); e != nil {
+			fail(w, 400, "Не удалось прочитать WAV")
+			return
+		}
 		tmp, e := os.CreateTemp(s.data, "ref-*.wav")
 		if e != nil {
 			fail(w, 500, "Не удалось открыть референс")
@@ -706,7 +733,9 @@ func (s *Studio) generate(w http.ResponseWriter, r *http.Request) {
 	out := filepath.Join(s.data, "outputs", name)
 	args := []string{s.worker, "generate", "--kind", m.Kind, "--model", m.Path, "--prompt", prompt, "--output", out}
 	if ref != "" {
-		args = append(args, "--reference", ref, "--consent")
+		args = append(args, "--reference", ref, "--consent", "--quant-bits", strconv.Itoa(voxBits(s.modelPolicy(m).Quantization)))
+	} else {
+		args = append(args, "--width", strconv.Itoa(settings.Width), "--height", strconv.Itoa(settings.Height), "--output-width", strconv.Itoa(settings.OutputWidth), "--output-height", strconv.Itoa(settings.OutputHeight), "--steps", strconv.Itoa(settings.Steps), "--upscaler", settings.Upscaler)
 	}
 	t := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Minute)
@@ -774,7 +803,13 @@ loop:
 	s.storageMu.Lock()
 	_, _ = s.db.query("INSERT INTO telemetry VALUES(?,?,?,?,?,?,?,?,?,?)", time.Now().Unix(), m.ID, 0, 0, 0, elapsed, int(peak), mediaEstimate, 0, 0)
 	s.storageMu.Unlock()
-	writeJSON(w, 200, map[string]any{"url": "/output/" + name, "ms": elapsed, "kind": m.Kind, "peak_rss_mib": int(peak), "estimated_mib": mediaEstimate, "limit_mib": mediaLimit})
+	result := map[string]any{"url": "/output/" + name, "ms": elapsed, "kind": m.Kind, "peak_rss_mib": int(peak), "estimated_mib": mediaEstimate, "limit_mib": mediaLimit}
+	if m.Kind != "audio" {
+		result["width"] = settings.OutputWidth
+		result["height"] = settings.OutputHeight
+		result["upscaler"] = mediaUpscalerUsed(filepath.Join(s.data, "media.log"))
+	}
+	writeJSON(w, 200, result)
 
 }
 func (s *Studio) auth(w http.ResponseWriter, r *http.Request) bool {
@@ -870,6 +905,10 @@ func (s *Studio) handler() http.Handler {
 			s.chat(w, r)
 		case "/api/download":
 			s.download(w, r)
+		case "/api/quantize":
+			s.handleQuantize(w, r)
+		case "/api/media/estimate":
+			s.mediaEstimateHandler(w, r)
 		case "/api/generate":
 			s.generate(w, r)
 		case "/api/unload":
@@ -896,6 +935,14 @@ func (s *Studio) handler() http.Handler {
 					return
 				}
 				defer s.unlock()
+				for _, m := range s.models {
+					if mp, ok := p.Models[m.ID]; ok {
+						if _, e := s.effectiveModel(m, mp); e != nil {
+							fail(w, 400, e.Error())
+							return
+						}
+					}
+				}
 				if e := s.setPolicy(p); e != nil {
 					fail(w, 400, e.Error())
 					return
@@ -1031,7 +1078,7 @@ func main() {
 			json.Unmarshal(b, &s.deps)
 		}
 	}
-	for _, k := range []string{"torch", "diffusers", "PIL", "transformers", "imageio", "imageio_ffmpeg", "mps", "safetensors", "accelerate"} {
+	for _, k := range []string{"torch", "diffusers", "PIL", "transformers", "imageio", "imageio_ffmpeg", "mps", "torch_cuda", "safetensors", "accelerate"} {
 		delete(s.deps, k)
 	}
 	if s.imagePython != "" {
