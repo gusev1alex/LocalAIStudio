@@ -1,47 +1,76 @@
-<div align="center">
+# Local AI Studio · 0.5.0
 
-# Local AI Studio
+Локальные чаты и агент для работы с проектами. Интерфейс общается с Go-сервером на loopback. Текстовая модель запускается через llama.cpp. Архив диалогов хранится в SQLite. Веса, Python-среды и голосовые образцы поставляются отдельно.
 
-**Your models. Your machine. Your workspace.**
+![Синтетический диалог на Mac](docs/screens/chat.png)
 
-A privacy-first desktop workspace for running local AI models, conversation, voice, and creative tools.
+## Начало работы
 
-![Status](https://img.shields.io/badge/status-active%20development-8b5cf6)
-![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-24262c)
-![Windows](https://img.shields.io/badge/Windows-in%20development-24262c)
-![Go](https://img.shields.io/badge/backend-Go-7c3aed)
-![Python](https://img.shields.io/badge/inference-Python-7c3aed)
+1. Распакуйте пакет целиком. На Apple Silicon откройте **Local AI Studio.app**, на Windows x64 — **LocalAIStudio.exe** рядом с каталогом Resources. Mac-приложение имеет локальную ad-hoc подпись. Windows использует оболочку Win32 с Microsoft Edge в режиме приложения либо системный браузер.
+2. Установите Python 3.10+ и совместимую сборку [llama.cpp](https://github.com/ggml-org/llama.cpp) с llama-server. Проверьте обнаружение через **Устройство → Мастер среды**. Для явного выбора путей используйте комплектный runtime.py или переменные LOCALAI_PYTHON и LOCALAI_LLAMA_SERVER. Используйте исполняемые файлы только из доверенной установки.
+3. В **Моделях** выберите GGUF. Проверьте требования к диску и памяти, источник и лицензию. Загрузка начинается по вашему действию. Для чата с уже установленными весами внешнее подключение не требуется.
+4. В мастере выберите Auto, CPU или обнаруженное устройство для следующей загрузки. Ускоритель определяется по выводу llama-server --list-devices. При нехватке свободной памяти или ошибке запуска используется CPU. Название GPU не гарантирует совместимость. MLX предназначен для Apple Silicon.
 
-</div>
+Примеры запуска из каталога исходников
 
-> **Release status:** The macOS 0.4.0 development build has been tested locally. Public installers and sources are being prepared; Windows and the agent workspace are in development. No downloadable release is published yet.
+```sh
+python3 scripts/runtime.py --python /opt/homebrew/bin/python3 --llama /opt/homebrew/bin/llama-server
+python3 scripts/runtime.py --device auto --launch "$HOME/Applications/Local AI Studio.app"
+```
 
-## What it does
+```powershell
+py -3 scripts/runtime.py --llama "C:\Tools\llama.cpp\llama-server.exe" --device auto --launch ".\LocalAIStudio\LocalAIStudio.exe"
+```
 
-- **Chat** — locally hosted language models, persistent conversations, search, and adjustable context.
-- **Voice** — speech recognition, spoken replies, editable system prompts, WAV voice presets, noise-resistant endpoint detection, and push-to-talk.
-- **Memory** — per-model limits, usage visibility, idle unloading, and local history archives.
-- **Create** — separate image, video, and audio workspaces; media engines require their own model weights.
-- **Agents** *(in development)* — scoped workspace tools, progress logs, approvals, and task cancellation.
+![Каталог локальных моделей](docs/screens/models.png)
 
-## Roadmap
+## Агент
 
-| Area | Status |
-| --- | --- |
-| Local chat, voice and memory | macOS development build verified |
-| Agent mode and supervised desktop interaction | In development |
-| Windows desktop build | In development |
-| Optional GitHub Releases updates | In development |
-| Public download packages | Preparing |
+Откройте **Агент** и выберите отдельную папку, содержащую только файлы, доступные модели. По умолчанию используется песочница Studio. Согласуйте чтение корня. Опция создания новых файлов действует до конца задачи. Изменения существующего файла, запуск процесса, сетевой запрос, установка и действия с окном требуют отдельных решений. Просмотрите путь, аргументы, фактическое изменение и источник перед подтверждением. Для удаления файл перемещается в скрытый файл .las-trash-* в корне проекта.
 
-The project is designed to keep conversations and voice samples on the user's own device. Model downloads and external actions should be explicit; agent tools are scoped to approved tasks.
+Пример задачи — «Прочитай note.txt и сохрани первое слово в answer.txt». Модель сама выбирает шаги. Для сложной задачи можно попросить сначала составить план. Проверьте журнал, результат и созданные файлы. Маленькая модель может ошибиться. Пауза срабатывает на границе шагов, остановка отменяет текущий запрос. Уже выполненные действия сохраняются. Продолжение доступно в том же сеансе. После перезапуска доступен журнал, для новых действий создайте новую задачу.
 
-## Downloads
+![Результат задачи с тестовым файлом](docs/screens/agent.png)
 
-[GitHub Releases](https://github.com/gusev1alex/LocalAIStudio/releases) will contain verified packages and their checksums when available.
+- Доступны просмотр папки, поиск, чтение текстовых файлов, создание, сравнение и точечная замена единственного совпадения. Запуск команд ограничен версиями программ, python3 -m py_compile и javac без процессоров аннотаций на отдельных копиях. Универсального shell нет.
+- Команды и содержимое наблюдений могут попасть в локальный журнал. Фильтры распространённых секретов не распознают все форматы. Исключайте конфиденциальные данные заранее. Не давайте доступ к рабочему каталогу, который одновременно меняет недоверенный процесс.
+- В **Computer Use** отдельно запросите список окон и выберите одно окно. Модель получает роли, названия и координаты элементов через Accessibility на Mac или UI Automation на Windows. Визуальный анализ пикселей не используется. Перемещение окна или смена заголовка может потребовать повторного выбора. Действия ограничены поддерживаемыми кнопками, заменой значения текстового поля и прокруткой. Предоставляйте системные разрешения только осознанно. Действия в чужих приложениях могут иметь внешние последствия.
+- Dry-run оставляет записи и компиляцию внутри тестовой задачи. Установка мода, сетевой запрос манифеста, запуск лаунчера и ввод в окно блокируются. Выбирайте отдельную тестовую папку.
 
-<div align="center">
+## Minecraft
 
-Built around Go and Python · Local-first by design
+Пример — «Сделай мод для Minecraft на Fabric с командой /fruit и собери JAR». Этот сценарий использует редактируемую заготовку одной команды. Сборка берёт только Mod.java и фиксированные метаданные. Gradle-скрипты выбранного проекта не исполняются.
 
-</div>
+Поддерживаемая конфигурация — Minecraft 26.1.2, JDK 25, Gradle 9.5.1 из локального wrapper cache, Loom-кэш Minecraft, Fabric Loader 0.19.3 и Fabric API 0.155.2+26.1.2. Точные зависимости и пути приведены в backend/fabric.go. При отсутствии кэша агент сообщает, чего не хватает. В комплекте нет файлов игры. Для установки требуется уже установленный [официальный профиль Fabric](https://fabricmc.net/use/installer/). Закройте лаунчер перед изменением профиля. Установка выполняется только после отдельного согласия, создаёт profiles/localai-26.1.2-fabric/mods внутри каталога Minecraft и сохраняет резервную копию launcher_profiles.json. Существующий профиль не перезаписывается. Открытие лаунчера запрашивается отдельно. Выберите профиль и запустите игру самостоятельно.
+
+## Голос и медиа
+
+![Разговор с тестовой конфигурацией](docs/screens/voice.png)
+
+Голосовой режим использует историю чата. Разрешение микрофона нужно только для живого ввода. Импортируйте WAV, который имеете право использовать. Для медиа предусмотрены LOCALAI_MEDIA_PYTHON, LOCALAI_IMAGE_PYTHON и LOCALAI_VOICE_ROOT. Голосовые зависимости описаны в python/voice.py, графические — в python/media-requirements.txt. Голос на Windows и ускорители Windows на оборудовании не проверены.
+
+## Сборка и проверки
+
+Go 1.26+, macOS 14+ с инструментами разработчика Apple или Windows x64 с MinGW, Zig либо MSVC. Без Zig скрипт macOS создаёт только .app.
+
+```sh
+(cd backend && go test -race ./...)
+bash scripts/build.sh
+python3 scripts/check_agent.py "artifacts/v050/Local AI Studio.app/Contents/Resources"
+```
+
+На Windows запустите scripts/build_windows.ps1 в PowerShell. Тест check_agent.py требует локальный Qwen 2B. Две файловые задачи проверяются автоматически. Для отдельной проверки исправлений и компиляции запустите scripts/check_edits.py с тем же каталогом Resources. Этот тест разрешает исправление только двух синтетических файлов и вызов py_compile с их именами. Для задачи Fabric смотрите поля jars, status и fruit. Синтетическая проверка разрешает только локальную подготовку и сборку мода. Отдельные тесты Go с STUDIO_TEST_METADATA=1 проверяют публичные манифесты, со STUDIO_TEST_FABRIC=1 проверяют офлайн-сборку с локальным кэшем.
+
+## Обновления
+
+Проверка GitHub Releases выключена по умолчанию. После включения пользователь отдельно запрашивает проверку и подготовку. Проверяются закреплённый репозиторий gusev1alex/LocalAIStudio, тег, версия, подпись Ed25519, размер, SHA-256 и состав ZIP. Подготовленный пакет находится в updater/installed-app внутри локальных данных. Откат относится к подготовленной копии. Замена работающего клиента выполняется вручную.
+
+Открытый ключ Ed25519 для проверки манифеста
+
+```text
+67b99069b72d23cacacab1dfc79ee5406a6546e92c66c89ca4d68f9627a21ff4
+```
+
+Закрытый ключ хранится у владельца вне репозитория и CI. Скрипт подписи ожидает отдельный каталог с режимом 0700 и файл с режимом 0600. Не публикуйте ключ и не передавайте его в командной строке. Храните зашифрованную резервную копию отдельно.
+
+Сведения о компонентах приведены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Сторонние лицензии относятся только к соответствующим компонентам.

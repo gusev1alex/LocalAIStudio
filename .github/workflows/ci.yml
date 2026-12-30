@@ -1,0 +1,73 @@
+name: Build & Verify Local AI Studio
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    name: macOS Apple Silicon (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Run Go race-detector test suite
+        working-directory: backend
+        run: go test -v -race ./...
+
+      - name: Build & ad-hoc sign Local AI Studio.app
+        env:
+          LOCALAI_BUILD_DIR: ${{ runner.temp }}/dist-macos
+        run: |
+          bash scripts/build.sh
+          codesign --verify --deep --strict "$LOCALAI_BUILD_DIR/Local AI Studio.app"
+          ditto -c -k --sequesterRsrc --keepParent "$LOCALAI_BUILD_DIR/Local AI Studio.app" "$LOCALAI_BUILD_DIR/LocalAIStudio-darwin-arm64.zip"
+          shasum -a 256 "$LOCALAI_BUILD_DIR/LocalAIStudio-darwin-arm64.zip" > "$LOCALAI_BUILD_DIR/LocalAIStudio-darwin-arm64.zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalAIStudio-darwin-arm64
+          path: |
+            ${{ runner.temp }}/dist-macos/LocalAIStudio-darwin-arm64.zip
+            ${{ runner.temp }}/dist-macos/LocalAIStudio-darwin-arm64.zip.sha256
+
+  windows-amd64:
+    name: Windows x64 (Native Win32 + Edge app)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Run Go test suite on Windows (winsqlite3.dll + FTS5)
+        working-directory: backend
+        env:
+          CGO_ENABLED: "0"
+        run: go test -v ./...
+
+      - name: Build Windows x64 GUI shell & Go backend
+        shell: pwsh
+        run: |
+          pwsh -File scripts/build_windows.ps1 -OutDir "$env:RUNNER_TEMP\dist-win"
+          Compress-Archive -Path "$env:RUNNER_TEMP\dist-win\LocalAIStudio" -DestinationPath "$env:RUNNER_TEMP\dist-win\LocalAIStudio-windows-amd64.zip"
+          $hash = (Get-FileHash "$env:RUNNER_TEMP\dist-win\LocalAIStudio-windows-amd64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  LocalAIStudio-windows-amd64.zip" | Out-File -Encoding ascii "$env:RUNNER_TEMP\dist-win\LocalAIStudio-windows-amd64.zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalAIStudio-windows-amd64
+          path: |
+            ${{ runner.temp }}/dist-win/LocalAIStudio-windows-amd64.zip
+            ${{ runner.temp }}/dist-win/LocalAIStudio-windows-amd64.zip.sha256

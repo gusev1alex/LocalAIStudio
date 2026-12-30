@@ -1,0 +1,57 @@
+# Local AI Studio — Clean Repository Ignore List
+artifacts/
+dist/
+build/
+.venv/
+.voice-venv/
+.media-venv/
+__pycache__/
+*.py[cod]
+
+# Local weights, audio, databases, and logs (never commit user data or weights)
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.onnx
+*.part
+*.wav
+*.pcm
+*.aiff
+*.mp3
+*.mp4
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.log
+
+# Compiled binaries & bundles
+*.app/
+*.exe
+*.dll
+*.dylib
+*.so
+backend/localai-backend
+
+# Secrets & OS metadata
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sig.priv
+.DS_Store
+Thumbs.db
+
+*.ed25519
+*.seed
+*.sqlite*
+*.jar
+*.zip
+*.priv
+*.db-*
+*.ggml
+agent_runs/
+voices/
