@@ -4,7 +4,7 @@ import datetime,hashlib,json,sys,zipfile,stat
 source,out=map(Path,sys.argv[1:3])
 key=Path("backend/updater.go").read_text().split('PinnedReleasePubKeyHex = "')[1].split('"')[0]
 assert len(key)==64
-version="0.5.0"
+version="0.5.1"
 repo="gusev1alex/LocalAIStudio"
 assets={}
 out.mkdir(exist_ok=False)
@@ -12,7 +12,7 @@ for target,folder in [('darwin-arm64',source/'Local AI Studio.app'),('windows-am
     archive=out/f"LocalAIStudio-{target}.zip"
     backend=folder/('Contents/Resources/localai-backend' if target=='darwin-arm64' else 'Resources/localai-backend.exe')
     assert key.encode() in backend.read_bytes()
-    expected={"Resources/"+n for n in ("voice.py","worker.py","runtime.py","THIRD_PARTY_NOTICES.md")}
+    expected={"Resources/"+n for n in ("studio-version.txt","voice.py","worker.py","runtime.py","THIRD_PARTY_NOTICES.md")}
     if target=="darwin-arm64":
         expected={"Contents/"+n for n in expected|{"Info.plist","MacOS/LocalAIStudio","Resources/WindowAX","Resources/localai-backend","_CodeSignature/CodeResources"}}
     else:expected|={"LocalAIStudio.exe","Resources/localai-backend.exe"}
@@ -29,7 +29,7 @@ for target,folder in [('darwin-arm64',source/'Local AI Studio.app'),('windows-am
             zi.external_attr=(stat.S_IFREG|(0o755 if p.stat().st_mode & 0o111 else 0o644))<<16
             z.writestr(zi,data,compress_type=zipfile.ZIP_DEFLATED)
     assets[target]=dict(name=archive.name,url=f"https://github.com/{repo}/releases/download/v{version}/{archive.name}",size=archive.stat().st_size,sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
-manifest=dict(version=version,repo=repo,assets=assets,published_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),notes="Local AI Studio 0.5.0 · Local workspace agent and accessibility tools")
+manifest=dict(version=version,repo=repo,assets=assets,published_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),notes="Local AI Studio 0.5.1 · Optional background downloads, verified install and rollback, stable chat scrolling during streaming")
 (out/'release-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
 (out/'release-public-key.hex').write_text(key+"\n")
 (out/'SHA256SUMS').write_text("".join(a["sha256"]+"  "+a["name"]+"\n" for a in assets.values()))

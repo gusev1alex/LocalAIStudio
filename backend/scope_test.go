@@ -135,7 +135,7 @@ func TestArchiveBoundaries(t *testing.T) {
 	if _, e := s.applyVerifiedUpdate(context.Background()); e == nil {
 		t.Fatal("trusted unsigned cache")
 	}
-	if _, e := s.rollbackUpdate(); e == nil {
+	if e := s.requestInstall(false, true, "0.5.0"); e == nil {
 		t.Fatal("external rollback")
 	}
 }

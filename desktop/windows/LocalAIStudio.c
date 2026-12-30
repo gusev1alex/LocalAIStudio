@@ -129,7 +129,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     g_job = CreateJobObjectW(NULL, NULL);
     if (g_job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};
-        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK; // Only the explicit update helper requests breakaway
         SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
     }
 
@@ -186,7 +186,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     wc.lpszClassName = L"LocalAIStudioHost";
     wc.hbrBackground = CreateSolidBrush(RGB(42, 41, 48));
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Local AI Studio 0.5.0 (Close to stop local backend)",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Local AI Studio 0.5.1 (Close to stop local backend)",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 460, 140, NULL, NULL, hInst, NULL);
     ShowWindow(hwnd, SW_SHOWNORMAL);

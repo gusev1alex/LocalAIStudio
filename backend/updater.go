@@ -46,6 +46,8 @@ type ReleaseManifest struct {
 }
 
 type UpdaterConfig struct {
+	Background             bool   `json:"background"`
+	Ready                  string `json:"ready,omitempty"`
 	SignedBytes, Signature []byte
 	Enabled                bool             `json:"enabled"` // DEFAULT FALSE (explicit opt-in required!)
 	LastChecked            int64            `json:"last_checked"`
@@ -57,19 +59,25 @@ type UpdaterConfig struct {
 }
 
 type updaterState struct {
-	mu sync.Mutex
+	owner             int
+	wake              chan struct{}
+	netMu             sync.Mutex
+	cancel            context.CancelFunc
+	activity, failure string
+	mu                sync.Mutex
 	// Test-only hooks (never settable via HTTP API or environment variables in production!)
 	testAPIBase string
 	testPubKey  ed25519.PublicKey
-	testTarget  string
 }
 
 func (s *Studio) updaterConfigPath() string { return filepath.Join(s.data, "updater.json") }
 
 func (s *Studio) loadUpdaterConfig() UpdaterConfig {
 	var cfg UpdaterConfig
-	if b, err := os.ReadFile(s.updaterConfigPath()); err == nil {
-		_ = json.Unmarshal(b, &cfg)
+	if b, err := readUpdateFile(s.updaterConfigPath(), 2<<20); err == nil {
+		if json.Unmarshal(b, &cfg) != nil {
+			return UpdaterConfig{}
+		}
 	}
 	return cfg
 }
@@ -79,13 +87,8 @@ func (s *Studio) saveUpdaterConfig(cfg UpdaterConfig) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.updaterConfigPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.updaterConfigPath())
+	return atomicWrite(s.updaterConfigPath(), b, 0600)
 }
-
 func isAllowedGitHubReleaseURL(rawURL, testBase string) bool {
 	if testBase != "" && strings.HasPrefix(rawURL, testBase+"/") {
 		return true
@@ -199,7 +202,12 @@ func (s *Studio) checkGitHubRelease(ctx context.Context) (map[string]any, error)
 	defer resp.Body.Close()
 	if resp.StatusCode == 404 {
 		cfg.LastChecked = time.Now().Unix()
-		_ = s.saveUpdaterConfig(cfg)
+		cfg.Ready = ""
+		cfg.AvailableVersion = ""
+		cfg.Manifest = nil
+		if e := s.saveUpdaterConfig(cfg); e != nil {
+			return nil, e
+		}
 		return map[string]any{"up_to_date": true, "current_version": AppVersion, "note": "Публичные релизы в gusev1alex/LocalAIStudio пока не опубликованы."}, nil
 	}
 	if resp.StatusCode != 200 {
@@ -271,9 +279,12 @@ func (s *Studio) checkGitHubRelease(ctx context.Context) (map[string]any, error)
 	if release.TagName != "v"+manifest.Version {
 		return nil, errors.New("Версия не соответствует тегу")
 	}
+	if !bytes.Equal(cfg.SignedBytes, mBytes) {
+		cfg.Ready = ""
+	}
 	cfg.SignedBytes = mBytes
 	cfg.Signature = sBytes
-	newer := compareSemver(manifest.Version, AppVersion) > 0 && compareSemver(manifest.Version, cfg.InstalledUpdate) > 0
+	newer := compareSemver(manifest.Version, AppVersion) > 0
 	cfg.LastChecked = time.Now().Unix()
 	if newer && hasAsset {
 		cfg.AvailableVersion = manifest.Version
@@ -281,8 +292,11 @@ func (s *Studio) checkGitHubRelease(ctx context.Context) (map[string]any, error)
 	} else {
 		cfg.AvailableVersion = ""
 		cfg.Manifest = nil
+		cfg.Ready = ""
 	}
-	_ = s.saveUpdaterConfig(cfg)
+	if e := s.saveUpdaterConfig(cfg); e != nil {
+		return nil, e
+	}
 
 	return map[string]any{
 		"current_version":   AppVersion,
@@ -311,7 +325,7 @@ func (s *Studio) applyVerifiedUpdate(ctx context.Context) (map[string]any, error
 		return nil, err
 	}
 	signed, err := verifySignedManifest(cfg.SignedBytes, cfg.Signature, pub)
-	if err != nil || signed.Version != cfg.AvailableVersion || compareSemver(signed.Version, AppVersion) <= 0 || compareSemver(signed.Version, cfg.InstalledUpdate) <= 0 {
+	if err != nil || signed.Version != cfg.AvailableVersion || compareSemver(signed.Version, AppVersion) <= 0 {
 		return nil, errors.New("Проверка подписи или версии не пройдена")
 	}
 	cfg.Manifest = signed
@@ -327,10 +341,6 @@ func (s *Studio) applyVerifiedUpdate(ctx context.Context) (map[string]any, error
 		return nil, errors.New("Недопустимые параметры SHA-256 или URL пакета обновления")
 	}
 
-	upDir := filepath.Join(s.data, "updater")
-	if err := os.MkdirAll(upDir, 0700); err != nil {
-		return nil, err
-	}
 	client := s.updaterHTTPClient()
 	req, err := http.NewRequestWithContext(ctx, "GET", asset.URL, nil)
 	if err != nil {
@@ -357,90 +367,23 @@ func (s *Studio) applyVerifiedUpdate(ctx context.Context) (map[string]any, error
 		return nil, errors.New("SHA-256 архива обновления НЕ СОВПАЛ с подписанным манифестом")
 	}
 
-	targetDir := s.updater.testTarget
-	if targetDir == "" {
-		targetDir = filepath.Join(upDir, "installed-app")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	stageDir := filepath.Join(upDir, "stage-"+secret()[:10])
-	if err := extractSafeZipBytes(raw, stageDir); err != nil {
-		_ = os.RemoveAll(stageDir)
-		return nil, err
-	}
-	rollbackDir := filepath.Join(upDir, "rollback-"+AppVersion+"-"+strconv.FormatInt(time.Now().Unix(), 10))
-	hadExisting := false
-	if _, err := os.Lstat(targetDir); err == nil {
-		hadExisting = true
-		if err := os.Rename(targetDir, rollbackDir); err != nil {
-			_ = os.RemoveAll(stageDir)
-			return nil, fmt.Errorf("Не удалось подготовить резервную копию для отката: %w", err)
+	if s.updater.testAPIBase == "" {
+		if e := verifyPackage(cfg.SignedBytes, cfg.Signature, raw, pub, signed.Version, platKey); e != nil {
+			return nil, e
 		}
-	} else {
-		_ = os.MkdirAll(filepath.Dir(targetDir), 0700)
 	}
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		if hadExisting {
-			_ = os.Rename(rollbackDir, targetDir)
-		}
-		_ = os.RemoveAll(stageDir)
-		return nil, fmt.Errorf("Атомарная замена не удалась (выполнен откат): %w", err)
+	if e := atomicWrite(s.cachedZip(), raw, 0600); e != nil {
+		return nil, e
 	}
-
-	cfg.InstalledUpdate = cfg.AvailableVersion
-	cfg.AvailableVersion = ""
-	cfg.TargetDir = targetDir
-	if hadExisting {
-		cfg.RollbackPath = rollbackDir
+	cfg.Ready = signed.Version
+	if e := s.saveUpdaterConfig(cfg); e != nil {
+		return nil, e
 	}
-	_ = s.saveUpdaterConfig(cfg)
-	return map[string]any{
-		"applied_version": cfg.InstalledUpdate,
-		"target_dir":      targetDir,
-		"rollback_ready":  hadExisting,
-		"sha256_verified": asset.SHA256,
-	}, nil
+	return map[string]any{"ready": cfg.Ready}, nil
 }
-
-func (s *Studio) rollbackUpdate() (map[string]any, error) {
-	s.updater.mu.Lock()
-	defer s.updater.mu.Unlock()
-
-	cfg := s.loadUpdaterConfig()
-	if cfg.RollbackPath == "" || cfg.TargetDir == "" {
-		return nil, errors.New("Резервная копия для отката отсутствует")
-	}
-	dir := filepath.Join(s.data, "updater")
-	target := s.updater.testTarget
-	if target == "" {
-		target = filepath.Join(dir, "installed-app")
-	}
-	if cfg.TargetDir != target || filepath.Dir(cfg.RollbackPath) != dir || !regexp.MustCompile("^rollback-[0-9.]+-[0-9]+$").MatchString(filepath.Base(cfg.RollbackPath)) {
-		return nil, errors.New("Неверный путь отката")
-	}
-	if st, err := os.Lstat(cfg.RollbackPath); err != nil || !st.IsDir() {
-		return nil, errors.New("Каталог резервной копии не найден на диске")
-	}
-	discard := cfg.TargetDir + ".discard-" + secret()[:8]
-	hadCurrent := false
-	if _, err := os.Lstat(cfg.TargetDir); err == nil {
-		hadCurrent = true
-		if err := os.Rename(cfg.TargetDir, discard); err != nil {
-			return nil, err
-		}
-	}
-	if err := os.Rename(cfg.RollbackPath, cfg.TargetDir); err != nil {
-		if hadCurrent {
-			_ = os.Rename(discard, cfg.TargetDir)
-		}
-		return nil, err
-	}
-	_ = os.RemoveAll(discard)
-	restoredTo := cfg.TargetDir
-	cfg.RollbackPath = ""
-	cfg.InstalledUpdate = ""
-	_ = s.saveUpdaterConfig(cfg)
-	return map[string]any{"rolled_back": true, "restored_dir": restoredTo}, nil
-}
-
 func extractSafeZipBytes(raw []byte, destDir string) error {
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
@@ -519,17 +462,132 @@ func extractSafeZipBytes(raw []byte, destDir string) error {
 
 func (s *Studio) updaterStatus() map[string]any {
 	cfg := s.loadUpdaterConfig()
-	return map[string]any{
-		"current_version":   AppVersion,
-		"pinned_repository": PinnedRepoOwner + "/" + PinnedRepoName,
-		"enabled":           cfg.Enabled,
-		"last_checked":      cfg.LastChecked,
-		"available_version": cfg.AvailableVersion,
-		"installed_update":  cfg.InstalledUpdate,
-		"can_rollback":      cfg.RollbackPath != "",
+	rec := s.receipt()
+	s.updater.netMu.Lock()
+	defer s.updater.netMu.Unlock()
+	prev := ""
+	if root, e := realInstallation(); e == nil && rec.Location == root && rec.Current == AppVersion && compareSemver(rec.Previous, AppVersion) < 0 {
+		prev = rec.Previous
 	}
+	return map[string]any{"enabled": cfg.Enabled, "background": cfg.Background, "current_version": AppVersion, "pinned_repository": PinnedRepoOwner + "/" + PinnedRepoName, "last_checked": cfg.LastChecked, "available_version": cfg.AvailableVersion, "ready": cfg.Ready, "previous": prev, "scheduled": s.pending() != "", "result": rec.Message, "activity": s.updater.activity, "failure": s.updater.failure}
 }
-
+func (s *Studio) setUpdateMode(enabled, background bool) error {
+	s.updater.netMu.Lock()
+	if s.updater.cancel != nil {
+		s.updater.cancel()
+	}
+	s.updater.netMu.Unlock()
+	s.updater.mu.Lock()
+	defer s.updater.mu.Unlock()
+	cfg := s.loadUpdaterConfig()
+	cfg.Enabled = enabled
+	cfg.Background = enabled && background
+	if !enabled {
+		if e := s.storeTicket(""); e != nil {
+			return e
+		}
+	}
+	if e := s.saveUpdaterConfig(cfg); e != nil {
+		return e
+	}
+	select {
+	case s.updater.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+func (s *Studio) updateCycle(parent context.Context, background bool) (res map[string]any, err error) {
+	u := &s.updater
+	u.netMu.Lock()
+	if u.cancel != nil {
+		u.netMu.Unlock()
+		return nil, updateBusy
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	u.cancel = cancel
+	u.activity = "Проверка релиза"
+	u.failure = ""
+	u.netMu.Unlock()
+	defer func() {
+		cancel()
+		u.netMu.Lock()
+		defer u.netMu.Unlock()
+		u.activity = ""
+		u.cancel = nil
+		if err != nil && !errors.Is(err, context.Canceled) {
+			u.failure = err.Error()
+		}
+	}()
+	cfg := s.loadUpdaterConfig()
+	if !cfg.Enabled || background && !cfg.Background || s.pending() != "" {
+		return nil, errors.New("Проверка выключена или уже назначена установка")
+	}
+	res, err = s.checkGitHubRelease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if res["update_available"] != true {
+		return res, nil
+	}
+	u.netMu.Lock()
+	u.activity = "Загрузка и проверка пакета"
+	u.netMu.Unlock()
+	cfg = s.loadUpdaterConfig()
+	if background && !cfg.Background {
+		return nil, context.Canceled
+	}
+	if cfg.Ready == cfg.AvailableVersion && cfg.Ready != "" {
+		if raw, e := readUpdateFile(s.cachedZip(), maxUpdate); e == nil {
+			if pub, e := s.releasePubKey(); e == nil && verifyPackage(cfg.SignedBytes, cfg.Signature, raw, pub, cfg.Ready, runtime.GOOS+"-"+runtime.GOARCH) == nil {
+				return res, nil
+			}
+		}
+	}
+	_, err = s.applyVerifiedUpdate(ctx)
+	return res, err
+}
+func (s *Studio) startUpdates(ctx context.Context, owner int) func() {
+	s.updater.owner = owner
+	s.updater.wake = make(chan struct{}, 1)
+	lock := filepath.Join(s.data, "studio-session.lock")
+	if info, e := os.Lstat(lock); e == nil && !info.Mode().IsRegular() {
+		panic("Неверная блокировка Studio")
+	}
+	f, e := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		panic(e)
+	}
+	for i := 0; shareSession(f) != nil; i++ {
+		if i >= 30 {
+			panic("Установка Studio занята")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	go func() {
+		timer := time.NewTimer(12 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			case <-s.updater.wake:
+			}
+			cfg := s.loadUpdaterConfig()
+			delay := updateDelay
+			if cfg.Enabled && cfg.Background && s.pending() == "" {
+				due := time.Until(time.Unix(cfg.LastChecked, 0).Add(updateDelay))
+				if due > 0 && due <= updateDelay {
+					delay = due
+				} else if _, e := s.updateCycle(ctx, true); e != nil {
+					delay = 30 * time.Minute
+				}
+			}
+			timer.Reset(delay)
+		}
+	}()
+	return func() { f.Close() }
+}
 func (s *Studio) handleUpdater(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		writeJSON(w, 200, s.updaterStatus())
@@ -540,52 +598,43 @@ func (s *Studio) handleUpdater(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var q struct {
-		Action  string `json:"action"` // toggle, check, apply, rollback
-		Enabled bool   `json:"enabled"`
-		Confirm bool   `json:"confirm"`
+		Action, Version                       string
+		Enabled, Background, Confirm, Restart bool
 	}
 	if decode(r, 4096, &q) != nil {
-		fail(w, 400, "Некорректный запрос обновлений")
+		fail(w, 400, "Некорректный запрос")
 		return
 	}
+	var err error
 	switch q.Action {
 	case "toggle":
-		s.updater.mu.Lock()
-		cfg := s.loadUpdaterConfig()
-		cfg.Enabled = q.Enabled
-		err := s.saveUpdaterConfig(cfg)
-		s.updater.mu.Unlock()
-		if err != nil {
-			fail(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, s.updaterStatus())
+		err = s.setUpdateMode(q.Enabled, q.Background)
 	case "check":
-		res, err := s.checkGitHubRelease(r.Context())
-		if err != nil {
-			fail(w, 409, err.Error())
+		res, e := s.updateCycle(r.Context(), false)
+		if e == nil {
+			writeJSON(w, 200, res)
 			return
 		}
-		writeJSON(w, 200, res)
-	case "apply":
-		if !q.Confirm {
-			fail(w, 400, "Требуется явное подтверждение установки обновления")
+		err = e
+	case "install", "rollback":
+		if !q.Confirm || q.Version == "" {
+			fail(w, 400, "Подтвердите выбранную версию")
 			return
 		}
-		res, err := s.applyVerifiedUpdate(r.Context())
-		if err != nil {
-			fail(w, 409, err.Error())
+		if !s.lock(w) {
 			return
 		}
-		writeJSON(w, 200, res)
-	case "rollback":
-		res, err := s.rollbackUpdate()
-		if err != nil {
-			fail(w, 409, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		defer s.unlock()
+		err = s.requestInstall(q.Restart, q.Action == "rollback", q.Version)
+	case "cancel":
+		err = s.storeTicket("")
 	default:
-		fail(w, 400, "Неизвестное действие обновлений")
+		fail(w, 400, "Неизвестное действие")
+		return
 	}
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	writeJSON(w, 200, s.updaterStatus())
 }

@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.0"
+const AppVersion = "0.5.1"
 
 type Model struct {
 	ID        string   `json:"id"`
@@ -990,6 +990,12 @@ func (s *Studio) offload(now time.Time) {
 	}
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--studio-update" {
+		if runHelper() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
 	os.Setenv("HF_HUB_OFFLINE", "1")
 	os.Setenv("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -1086,6 +1092,10 @@ func main() {
 	s.addr = l.Addr().String()
 	life, dispose := context.WithCancel(context.Background())
 	defer dispose()
+	if *owner > 0 {
+		closeSession := s.startUpdates(life, *owner)
+		defer closeSession()
+	}
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return life }}
 	urlstr := url.URL{Scheme: "http", Host: s.addr, Path: "/", RawQuery: "token=" + s.token}
 	fmt.Println(urlstr.String())

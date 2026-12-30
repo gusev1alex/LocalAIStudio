@@ -291,7 +291,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 	tmp := t.TempDir()
 	targetInstall := filepath.Join(tmp, "install")
 	_ = os.MkdirAll(targetInstall, 0700)
-	_ = os.WriteFile(filepath.Join(targetInstall, "version.txt"), []byte("0.5.0-old"), 0600)
+	_ = os.WriteFile(filepath.Join(targetInstall, "version.txt"), []byte("0.5.1-old"), 0600)
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -302,7 +302,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
 	fw, _ := zw.Create("version.txt")
-	_, _ = fw.Write([]byte("0.5.1-new"))
+	_, _ = fw.Write([]byte("0.5.2-new"))
 	_ = zw.Close()
 	zipBytes := zipBuf.Bytes()
 	zipSum := sha256.Sum256(zipBytes)
@@ -318,7 +318,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 		}
 		manifest := ReleaseManifest{
 			Repo:        "gusev1alex/LocalAIStudio",
-			Version:     "0.5.1",
+			Version:     "0.5.2",
 			PublishedAt: "2026-12-30T21:00:00Z",
 			Notes:       "Signed test release",
 			Assets: map[string]ReleaseAssetPin{
@@ -340,7 +340,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/gusev1alex/LocalAIStudio/releases/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v0.5.1",
+				"tag_name": "v0.5.2",
 				"assets": []map[string]any{
 					{"name": "release-manifest.json", "browser_download_url": srv.URL + "/dl/release-manifest.json", "size": len(mb)},
 					{"name": "release-manifest.json.sig", "browser_download_url": srv.URL + "/dl/release-manifest.json.sig", "size": 128},
@@ -363,7 +363,6 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 		updater: updaterState{
 			testAPIBase: srv.URL,
 			testPubKey:  pub,
-			testTarget:  targetInstall,
 		},
 	}
 	_ = os.MkdirAll(s.data, 0700)
@@ -399,15 +398,16 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 	if _, err := s.applyVerifiedUpdate(context.Background()); err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(targetInstall, "version.txt")); string(b) != "0.5.1-new" {
-		t.Fatalf("update not installed: %s", string(b))
+	if b, e := os.ReadFile(s.cachedZip()); e != nil || !bytes.Equal(b, zipBytes) {
+		t.Fatal("verified ZIP not cached")
 	}
-	if _, err := s.rollbackUpdate(); err != nil {
-		t.Fatalf("rollback failed: %v", err)
+	if b, e := os.ReadFile(filepath.Join(targetInstall, "version.txt")); e != nil || string(b) != "0.5.1-old" {
+		t.Fatal("download changed live client")
 	}
-	if b, _ := os.ReadFile(filepath.Join(targetInstall, "version.txt")); string(b) != "0.5.0-old" {
-		t.Fatalf("rollback did not restore old version: %s", string(b))
+	if s.loadUpdaterConfig().Ready != "0.5.2" {
+		t.Fatal("update not ready")
 	}
+	// The real exchange and rollback run in TestIsolatedUpdateHelper.
 }
 func fixtureLoader(t *testing.T, root, mc string) {
 	id := "fabric-loader-" + loader26 + "-" + mc

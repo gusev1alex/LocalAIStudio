@@ -78,7 +78,7 @@ final class StudioApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     func download(_ download:WKDownload,decideDestinationUsing response:URLResponse,suggestedFilename:String,completionHandler:@escaping(URL?)->Void){let panel=NSSavePanel();panel.nameFieldStringValue=suggestedFilename;panel.beginSheetModal(for:window){r in completionHandler(r == .OK ? panel.url : nil)}}
     func webView(_ webView:WKWebView,runOpenPanelWith parameters:WKOpenPanelParameters,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping([URL]?)->Void){let panel=NSOpenPanel();panel.allowsMultipleSelection=parameters.allowsMultipleSelection;panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.beginSheetModal(for:window){r in completionHandler(r == .OK ? panel.urls : nil)}}
     func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void){let a=NSAlert();a.messageText=message;a.addButton(withTitle:"Продолжить");a.addButton(withTitle:"Отмена");a.beginSheetModal(for:window){r in completionHandler(r == .alertFirstButtonReturn)}}
-    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){guard let folder=snapshotDir,!snapshotsStarted else{return};snapshotsStarted=true;try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);DispatchQueue.main.asyncAfter(deadline:.now()+2){if CommandLine.arguments.contains("--voice-smoke") { self.testVoice() } else if self.agentSmoke { self.testAgent() } else {self.uiSmoke ? self.testChat() : self.capture(0)}}}
+    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){guard let folder=snapshotDir,!snapshotsStarted else{return};snapshotsStarted=true;try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);DispatchQueue.main.asyncAfter(deadline:.now()+2){if CommandLine.arguments.contains("--scroll-smoke") { self.testScroll() } else if CommandLine.arguments.contains("--voice-smoke") { self.testVoice() } else if self.agentSmoke { self.testAgent() } else {self.uiSmoke ? self.testChat() : self.capture(0)}}}
     func snap(_ name:String,_ done:@escaping()->Void){
         let c=WKSnapshotConfiguration();c.rect=web.bounds;c.snapshotWidth=1120
         web.takeSnapshot(with:c){image,_ in
@@ -106,6 +106,40 @@ final class StudioApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                 try JSONSerialization.data(withJSONObject:obj,options:.prettyPrinted).write(to:dir.appendingPathComponent("voice-result.json"))
             } catch { fputs("Voice smoke failed: \(error)\\n",stderr) }
             self.screenshotViews=["voice","chat"];self.capture(0)
+        }
+    }
+    func testScroll(){
+        guard let dir=snapshotDir, tempData != nil else {NSApp.terminate(nil);return}
+        let script = #"""
+        const q=s=>document.querySelector(s),box=()=>q('.chat-scroll'),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+        async function wait(f){for(let i=0;i<600;i++){if(f())return;await sleep(100)}throw Error('timeout '+f)}
+        for(const [id,n] of [['scroll-a',80],['scroll-b',40]]){
+          const messages=Array.from({length:n},(_,i)=>({id:id+i,role:i%2?'assistant':'user',active:false,excluded:false,content:(i%2?'Раздел '+(i+1)+' оставим в архиве.':'Сохрани заметку '+(i+1)+' для обсуждения проекта.')}));
+          const r=await fetch('/api/history',{method:'POST',headers:{'X-LocalAI':'1','Content-Type':'application/json'},body:JSON.stringify({id,title:'Архив '+n+' сообщений',model:'qwen2',updated:1,messages})});
+          if(!r.ok)throw Error(await r.text());
+        }
+        q('#clearHistory').click();q('#clearHistory').click();
+        async function select(id){const sel='.history-item[data-id="'+id+'"]';await wait(()=>q(sel));q(sel).click();await wait(()=>box()?.dataset.chatId===id)}
+        await select('scroll-a');
+        const gap=()=>box().scrollHeight-box().scrollTop-box().clientHeight;
+        const initial=gap(),height=box().scrollHeight,viewport=box().clientHeight;
+        q('#prompt').value='Составь нумерованный список из 12 разных идей для прогулки. По одному предложению на пункт.';q('#send').click();
+        const answer=()=>q('.message[data-index="81"] .bubble')?.textContent||'';
+        await wait(()=>answer().length>5);
+        const first=answer().length,follow=gap();
+        box().scrollTop=height/4;const top=box().scrollTop;
+        let drift=0,changes=0,last=first;
+        await wait(()=>{drift=Math.max(drift,Math.abs(box().scrollTop-top));if(answer().length>last){last=answer().length;changes++}return q('#send').textContent!=='■'&&q('.message:last-child .metrics')?.textContent.includes('TTFT')});
+        const metrics=q('.message:last-child .metrics').textContent;
+        await select('scroll-b');const second=gap();await select('scroll-a');const restored=box().scrollTop;
+        return {height,viewport,initial,follow,first,last,changes,drift,top,second,restored,metrics,pass:height>viewport*4&&top>0&&Math.max(initial,second,follow,drift,Math.abs(restored-top))<3&&changes>=2};
+        """#
+        web.callAsyncJavaScript(script,arguments:[:],in:nil,in:.page){ result in
+            do {try JSONSerialization.data(withJSONObject:result.get(),options:.prettyPrinted).write(to:dir.appendingPathComponent("scroll.json"))}
+            catch {fputs("Scroll smoke failed: \(error)\n",stderr)}
+            self.snap("reading.png"){self.web.evaluateJavaScript("window.studio.goto('settings');true"){_,_ in
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.5){self.snap("settings.png"){NSApp.terminate(nil)}}
+            }}
         }
     }
     func testChat(){
