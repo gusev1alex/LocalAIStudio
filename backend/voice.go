@@ -492,7 +492,7 @@ func (s *Studio) voiceFrame(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 	var q struct{ ID, Mode, Text string }
-	if r.Method != "POST" || decode(r, 16384, &q) != nil || len(q.ID) < 10 || len(q.ID) > 100 || (q.Mode != "ptt" && q.Mode != "auto" && q.Mode != "speak") {
+	if r.Method != "POST" || decode(r, 16384, &q) != nil || len(q.ID) < 10 || len(q.ID) > 100 || (q.Mode != "ptt" && q.Mode != "auto" && q.Mode != "speak" && q.Mode != "dictate") {
 		fail(w, 400, "Неверный сеанс")
 		return
 	}
@@ -513,6 +513,9 @@ func (s *Studio) voiceTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	arg := map[string]any{"id": q.ID, "op": "listen", "mode": q.Mode, "threshold": p.Threshold, "silence": p.Silence, "maximum": p.Maximum, "language": p.Language}
+	if q.Mode == "dictate" {
+		arg["maximum"] = 40
+	}
 	need := 2100
 	limit := policy.capacity()
 	speak := q.Mode == "speak"

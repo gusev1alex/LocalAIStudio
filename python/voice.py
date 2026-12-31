@@ -109,11 +109,11 @@ def ru_normalize(text):
 class Endpoint:
     """Hysteresis, bounded pre-roll and two independent clocks in samples."""
     def __init__(self, mode="auto", threshold=.56, silence=640, maximum=18):
-        self.manual = mode == "ptt"
+        self.manual = mode in ("ptt", "dictate")
         self.on = min(.85, max(.35, threshold))
         self.off = max(.22, self.on - .19)
         self.tail = max(10, min(55, round(silence/32)))
-        self.limit = min(30, max(3, maximum))*RATE // FRAME
+        self.limit = min(40 if mode == "dictate" else 30, max(3, maximum))*RATE // FRAME
         self.pre = deque(maxlen=10)
         self.frames = []
         self.wait = self.streak = self.last = self.strong = self.voiced = 0
@@ -284,7 +284,7 @@ def listen(q):
     model = _get_whisper(q["language"])
     if not end.manual:
         torch.set_num_threads(1)
-    text = " ".join(s.text.strip() for s in model.transcribe(signal, single_segment=True, no_context=True) if s.text.strip()).strip()
+    text = " ".join(s.text.strip() for s in model.transcribe(signal, single_segment=q["mode"] != "dictate", no_context=True) if s.text.strip()).strip()
     if not text:
         emit("empty")
         return

@@ -93,3 +93,16 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 /* The whole composer changes tone on focus; avoid a rectangle inside the field. */
 .composer textarea:focus-visible{outline:none!important}
 .composer:has(textarea:focus-visible){background:#39363e}
+
+/* Microphone dictation shares the compact composer action row. */
+.composer-actions{display:flex;align-items:center;gap:7px;flex-shrink:0;margin-left:auto}
+.composer-actions .send{margin:0}
+.dictate-btn{display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;padding:7px;border-radius:9px;color:#c6bfce;background:#ffffff06}
+.dictate-btn svg{width:20px;height:20px}.dictate-btn:hover:not(:disabled){background:#ffffff10}
+.dictate-btn.recording{background:#f1768d22;color:#ff9daf}.dictate-btn.preparing{color:var(--purple)}
+.dictate-status{font-size:11px;color:#c5b6d8;white-space:nowrap;min-width:0}
+.agent-dictation-wrap{position:relative;padding:0;min-width:0;background:#262429;border-radius:10px}
+.apage .agent-dictation-wrap .agoal{display:block;width:100%;margin:0;padding-bottom:43px;background:transparent;min-height:145px;outline:none!important;resize:vertical}
+.agent-dictation-wrap:focus-within{background:#302d35}
+.agent-dictation-actions{position:absolute;bottom:7px;right:9px;display:flex;align-items:center;gap:7px}
+@media(max-width:620px){.composer-actions{gap:4px}.dictate-btn{width:30px;height:30px;padding:5px}.composer-actions .dictate-status{position:absolute;right:55px;bottom:44px;background:#302d36;padding:3px 6px;border-radius:6px}.composer-actions .dictate-status:empty{display:none}.composer{position:relative}.composer .select{max-width:90px}}

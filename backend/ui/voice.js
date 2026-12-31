@@ -1,6 +1,6 @@
 // Conversation uses the same composer / SQLite transaction as the text screen.
 window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refresh,goChat})=>{
- let cfg,access='',devices=[],current=null,ac=null,live=false,preview=null,voiceEdit='',promptEdit='',status='Готов к разговору',busySave=false,recordingPreset=null,recordedFile=null,recordedURL=''
+ let cfg,access='',devices=[],current=null,ac=null,live=false,preview=null,voiceEdit='',promptEdit='',status='Готов к разговору',busySave=false,recordingPreset=null,recordedFile=null,recordedURL='',pendingDictation=null
  const post=(path,obj,signal)=>api('/api/voice/'+path,{method:'POST',body:JSON.stringify(obj),signal})
  const nativeMic=()=>!!window.webkit?.messageHandlers?.mic
  const mic=(action,v)=>{if(nativeMic())return window.webkit.messageHandlers.mic.postMessage({action,id:v?.id||'',device:cfg?.Device||''});if(action==='permission')return webPermission(true);if(action==='status')return webPermission(false);if(action==='start')return startWebTurn(v);if(action==='stop')return closeWebPreset(v)}
@@ -10,7 +10,48 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
  const options=(list,id,empty)=>'<option value="">'+esc(empty)+'</option>'+list.map(x=>'<option value="'+esc(x.ID)+'" '+(id===x.ID?'selected':'')+'>'+esc(x.Name)+'</option>').join('')
  const selected=(list,id)=>list.find(x=>x.ID===id)
  const check=v=>{if(v!==current||v.abort.signal.aborted)throw new DOMException('Остановлено','AbortError')}
+ // Dictation reuses the voice capture and Whisper SSE pipeline; it never sends or executes a task.
+ const micIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg>';
+ const stopIcon='<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>';
+ function syncDictation(){
+  const target=pendingDictation?.target||current?.dictation?.target;
+  for(const [id,field] of [['dictateChat','prompt'],['dictateAgent','agentGoal']]){
+   const b=$('#'+id);if(!b)continue;
+   const active=target===field, recording=active&&!!current?.recording;
+   let label=active?(recording?'Завершить запись':current?.ended?'Прервать распознавание':'Отменить голосовой ввод'):'Диктовать через Whisper';
+   b.innerHTML=(recording?stopIcon:micIcon);
+   b.classList.toggle('recording',recording);b.classList.toggle('preparing',active&&!recording);
+   b.setAttribute('aria-pressed',String(active));b.setAttribute('aria-label',label);b.title=label;
+   const msg=$('#'+id+'Status');if(msg)msg.textContent=active?(recording?'Запись…':current?.ended?'Распознаю…':'Подготовка…'):'';
+  }
+ }
+ function clearPendingDictation(){if(!pendingDictation)return;clearTimeout(pendingDictation.timer);pendingDictation=null;syncDictation()}
+ function appendDictation(dest,text){
+  const field=$('#'+dest.target),view=$('#content')?.dataset.view;
+  if(!field||field.disabled||view!==dest.view)throw Error('Поле ввода изменилось. Повторите запись.');
+  const raw=field.value, from=Math.min(dest.from,raw.length), to=Math.min(dest.to,raw.length);
+  // Preserve any edits made during recording. Insert at the saved selection only if the draft has not changed.
+  const unchanged=raw===dest.original;const i=unchanged?from:raw.length,j=unchanged?to:raw.length;
+  const left=raw.slice(0,i),right=raw.slice(j),insert=(left&&!/\s$/.test(left)?' ':'')+text+(right&&!/^\s/.test(right)?' ':'');
+  field.value=left+insert+right;field.dispatchEvent(new Event('input',{bubbles:true}));
+  field.focus({preventScroll:true});field.setSelectionRange(left.length+insert.length,left.length+insert.length);
+ }
+ async function toggleDictation(target){
+  if(pendingDictation){clearPendingDictation();return}
+  if(current?.dictation){if(current.recording)finish();else stop('Голосовой ввод отменён');return}
+  if(current||busySave||recordingPreset)return toast('Сначала завершите разговор или запись');
+  if(!['prompt','agentGoal'].includes(target))return;
+  const field=$('#'+target);if(!field||field.disabled)return;
+  const view=$('#content')?.dataset.view;
+  if(view!==(target==='prompt'?'chat':'agent'))return;
+  const dest={target,view,original:field.value,from:field.selectionStart??field.value.length,to:field.selectionEnd??field.value.length};
+  pendingDictation={...dest,timer:setTimeout(()=>{clearPendingDictation();toast('Не получено разрешение микрофона')},60000)};
+  syncDictation();
+  // Native permission result is asynchronous, web permission uses the same callback.
+  try{mic('permission')}catch(e){clearPendingDictation();toast(e.message)}
+ }
  function update(){
+  syncDictation();
   if(!$('#voiceStatus'))return
   $('#voiceStatus').textContent=status
   $('#voiceBox').classList.toggle('active',!!current)
@@ -27,6 +68,11 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
  }
  function state(s){status=s;update()}
  function permission(){
+  if(pendingDictation){
+   const dest=pendingDictation;clearPendingDictation();
+   if(access==='yes'){start('dictate',null,dest)}
+   else toast(access==='test'?'Микрофон недоступен в деморежиме':'Разрешите микрофон в настройках системы и повторите');
+  }
   if(!$('#grant'))return
   $('#grant').textContent=access==='yes'?'Обновить входы':access==='denied'?'Проверить доступ':access==='test'?'Демо без микрофона':'Разрешить микрофон'
   $('#grant').disabled=access==='test'
@@ -50,7 +96,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
    clearTimeout(v.stall);v.stall=setTimeout(()=>{if(v===current&&v.recording)stop('Нет сигнала устройства')},3000)
    const a=new Int16Array(bytes(e.pcm).buffer)
    let level=0;for(const n of a)level+=n*n
-   $('#voiceMeter').value=Math.min(1,Math.sqrt(level/a.length)/10000)
+   if($('#voiceMeter'))$('#voiceMeter').value=Math.min(1,Math.sqrt(level/a.length)/10000)
    frame(v,{pcm:e.pcm})
   }
  }
@@ -219,40 +265,40 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   }
   if(!terminal)throw Error('Локальный процесс прерван')
  }
-  async function start(mode,test=null){
+  async function start(mode,test=null,dictation=null){
   if(current||busySave||recordingPreset)return
   preview?.pause()
-  const v=current={offline:[],mode,id:uuid(),abort:new AbortController(),nodes:new Set(),count:0,samples:0,next:0,pending:Promise.resolve(),queue:0,rss:{},test:!!test}
+  const v=current={offline:[],mode,id:uuid(),abort:new AbortController(),nodes:new Set(),count:0,samples:0,next:0,pending:Promise.resolve(),queue:0,rss:{},test:!!test,dictation}
   let again=false,report={}
   try{
    if(!test){
     if(access!=='yes')throw Error('Сначала разрешите микрофон')
-    ac=ac||new AudioContext();await ac.resume();check(v)
-    if(ac.state!=='running')throw Error('Не удалось включить аудио')
+    if(!dictation){ac=ac||new AudioContext();await ac.resume();check(v);if(ac.state!=='running')throw Error('Не удалось включить аудио')}
    }
    state('Подготавливаю распознавание…')
    let text='',endTime
    await events(v,{mode},d=>{
     if(d.type==='ready'){
-     v.recording=true;state(mode==='ptt'?'Запись • отпустите для отправки':'Слушаю…')
+     v.recording=true;state(mode==='dictate'?'Запись…':mode==='ptt'?'Запись • отпустите для отправки':'Слушаю…')
      if(test){
       const src=bytes(test),samples=new Uint8Array(src.length+32000);samples.set(src)
       ;(async()=>{for(let i=0;i<samples.length&&v===current&&!v.ended;i+=4096)await frame(v,{pcm:b64(samples.subarray(i,i+4096))})
        if(v===current&&!v.ended)finish()})()
      }else{
       mic('start',v)
-      v.limit=setTimeout(()=>{if(current===v&&v.recording)finish()},(mode==='ptt'?cfg.Maximum:12+cfg.Maximum)*1000+300)
+      v.limit=setTimeout(()=>{if(current===v&&v.recording)finish()},(mode==='dictate'?40:mode==='ptt'?cfg.Maximum:12+cfg.Maximum)*1000+300)
       v.stall=setTimeout(()=>{if(v===current&&v.recording)stop('Микрофон не передаёт звук')},4500)
      }
     }
-    if(d.type==='speech')state(mode==='ptt'?'Записываю • отпустите для отправки':'Слышу вас…')
+    if(d.type==='speech')state(mode==='dictate'?'Записываю…':mode==='ptt'?'Записываю • отпустите для отправки':'Слышу вас…')
     if(d.type==='endpoint'){
      v.ended=true;closeMic(v);endTime=performance.now();report.endpoint=d.reason;if(d.reason==='limit')live=false;state(d.reason==='limit'?'Предел записи · распознаю…':'Распознаю…')
     }
     if(d.type==='transcript'){text=d.text;report.stt_ms=d.stt_ms;report.text=d.text}
    })
    check(v)
-   if(!text){state('Речь не обнаружена. Попробуйте ещё раз.');return}
+   if(!text){state('Речь не обнаружена. Попробуйте ещё раз.');if(dictation)toast('Речь не обнаружена. Попробуйте ещё раз.');return}
+   if(dictation){appendDictation(dictation,text);toast('Речь распознана');return report}
    v.canInterrupt=true;state('Обдумываю ответ…')
    const reply=await send(text,v.abort,update)
    check(v)
@@ -372,7 +418,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   $('#closeEditor').onclick=()=>{cancelPreset();clearRecorded();preview?.pause();$('#presetEditor').hidden=true}
   permission();mic('status')
  }
- return {render,microphone,update,active:()=>!!current||!!recordingPreset,leave:()=>{cancelPreset();clearRecorded();preview?.pause();stop()},async init(){
+ return {render,microphone,update,syncDictation,toggleDictation,dictating:()=>!!pendingDictation||!!current?.dictation,active:()=>!!pendingDictation||!!current||!!recordingPreset,leave:()=>{clearPendingDictation();cancelPreset();clearRecorded();preview?.pause();stop()},async init(){
   if(!cfg)cfg=await api('/api/voice/presets')
   return cfg
  },async setModel(id){

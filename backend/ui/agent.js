@@ -70,7 +70,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   </div>
   ${smallWarn?`<div class="awarn"><span><b>Ограничение компактной модели (${esc(picked.name)}):</b> ${esc(smallWarn)}</span><button type="button" class="achip" id="goAgentModels">Каталог 7B Tool / Vision ↗</button></div>`:''}
   <div class="acard">
-   <textarea id="agentGoal" class="agoal" aria-label="Задача агента" placeholder="Что нужно сделать?" ${busy?'disabled':''}>${esc(formState.goal)}</textarea>
+   <div class="agent-dictation-wrap"><textarea id="agentGoal" class="agoal" aria-label="Задача агента" placeholder="Что нужно сделать?" ${busy?'disabled':''}>${esc(formState.goal)}</textarea><div class="agent-dictation-actions"><span id="dictateAgentStatus" class="dictate-status" role="status" aria-live="polite"></span><button type="button" class="dictate-btn" id="dictateAgent" aria-label="Диктовать через Whisper" ${busy?'disabled':''}></button></div></div>
    <div class="agrid essential-agent">
     <label>Модель агента<select id="agentModel" ${busy?'disabled':''}>${chatModels.map(m=>`<option value="${esc(m.id)}" ${m.id===picked?.id?'selected':''} ${!['ready','running'].includes(m.status)?'disabled':''}>${esc(m.name)}${!['ready','running'].includes(m.status)?' · не загружена':''}</option>`).join('')}</select></label>
    </div><details class="disclosure" data-disclosure="agent-advanced" ${window.studioDisclosure('agent-advanced')}><summary>Параметры выполнения</summary><div class="agrid">
@@ -161,7 +161,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
 
   $('#agentOnboard').onclick=openOnboarding;
   if($('#goAgentModels'))$('#goAgentModels').onclick=goModels;
-  $('#agentGoal').oninput=syncForm;
+  $('#agentGoal').oninput=syncForm;$('#dictateAgent').onclick=()=>window.studio?.toggleDictation('agentGoal');window.studio?.syncDictation();
   $('#agentWS').oninput=syncForm;
   $('#agentIter').onchange=syncForm;
   $('#agentTimeout').onchange=syncForm;
@@ -191,6 +191,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   };
 
   $('#startAgent').onclick=()=>{
+   if(window.studio?.dictating())return toast('Сначала завершите голосовой ввод');
    syncForm();
    if(!formState.goal.trim())return toast('Опишите задачу для агента');
    if(!confirm('Разрешить агенту чтение и поиск в папке?\n'+formState.workspace+(formState.perms.workspace_write?'\nТакже разрешено создание новых файлов.':'')))return;
