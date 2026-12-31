@@ -30,7 +30,7 @@ try {
  } elseif (Get-Command zig -ErrorAction SilentlyContinue) {
     & zig rc /fo $IconResource StudioIcon.rc
     if ($LASTEXITCODE -ne 0) { throw "Icon resource build failed" }
-    & zig cc -target x86_64-windows-gnu -Os -s -Wl,--subsystem,windows $LauncherSrc $IconResource -luser32 -lgdi32 -lshell32 -ladvapi32 -o $LauncherOut
+    & zig cc -target x86_64-windows-gnu -Os -s "-Wl,--subsystem,windows" $LauncherSrc $IconResource -luser32 -lgdi32 -lshell32 -ladvapi32 -o $LauncherOut
  } elseif ((Get-Command cl -ErrorAction SilentlyContinue) -and (Get-Command rc -ErrorAction SilentlyContinue)) {
     & rc /fo $IconResource StudioIcon.rc
     if ($LASTEXITCODE -ne 0) { throw "Icon resource build failed" }
