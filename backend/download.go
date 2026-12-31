@@ -237,7 +237,12 @@ func (s *Studio) transfer(ctx context.Context, a asset, progress func(int64)) er
 	if e != nil {
 		return e
 	}
-	defer closePartial()
+	closed := false
+	defer func() {
+		if !closed {
+			closePartial()
+		}
+	}()
 	st, e := f.Stat()
 	if e != nil || !validPartialStat(st, a.Size) {
 		return errors.New("Недопустимый частичный файл")
@@ -327,7 +332,19 @@ func (s *Studio) transfer(ctx context.Context, a asset, progress func(int64)) er
 	if e = os.Link(p, a.path); e != nil {
 		return e
 	}
-	return os.Remove(p)
+	// The final hard link is installed atomically while the verified partial
+	// is still locked. On Windows deletion of .part is prohibited until the
+	// original file handle closes. Never delete an unrelated replacement.
+	final, statErr := os.Lstat(a.path)
+	if statErr != nil || !final.Mode().IsRegular() || !os.SameFile(opened, final) {
+		return errors.New("Установленный файл не совпадает с проверенным")
+	}
+	closePartial()
+	closed = true
+	if current, pathErr = os.Lstat(p); pathErr == nil && os.SameFile(opened, current) {
+		_ = os.Remove(p) // a verified final file remains even if cleanup has to wait
+	}
+	return nil
 }
 
 // Never load an unverified managed model, including files left by other versions.
