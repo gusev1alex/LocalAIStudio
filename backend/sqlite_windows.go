@@ -3,194 +3,91 @@
 package main
 
 import (
-	"errors"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
-	"syscall"
-	"unsafe"
+
+	_ "modernc.org/sqlite"
 )
 
-const (
-	sqliteOK         = 0
-	sqliteRow        = 100
-	sqliteDone       = 101
-	sqliteOpenRW     = 0x00000002
-	sqliteOpenCreate = 0x00000004
-	sqliteFullMutex  = 0x00010000
-)
-
-var (
-	sqliteOnce sync.Once
-	sqliteErr  error
-	pOpenV2    *syscall.LazyProc
-	pClose     *syscall.LazyProc
-	pBusy      *syscall.LazyProc
-	pErrmsg    *syscall.LazyProc
-	pExec      *syscall.LazyProc
-	pPrepareV2 *syscall.LazyProc
-	pFinalize  *syscall.LazyProc
-	pBindText  *syscall.LazyProc
-	pBindInt64 *syscall.LazyProc
-	pStep      *syscall.LazyProc
-	pColCount  *syscall.LazyProc
-	pColName   *syscall.LazyProc
-	pColText   *syscall.LazyProc
-	pColBytes  *syscall.LazyProc
-)
-
-func initSQLiteDLL() error {
-	sqliteOnce.Do(func() {
-		var dll *syscall.LazyDLL
-		candidates := []string{"sqlite3.dll", "winsqlite3.dll"}
-		if exe, err := os.Executable(); err == nil {
-			candidates = append([]string{filepath.Join(filepath.Dir(exe), "sqlite3.dll")}, candidates...)
-		}
-		for _, name := range candidates {
-			d := syscall.NewLazyDLL(name)
-			if d.Load() == nil {
-				dll = d
-				break
-			}
-		}
-		if dll == nil {
-			sqliteErr = errors.New("SQLite DLL unavailable (sqlite3.dll / winsqlite3.dll)")
-			return
-		}
-		pOpenV2 = dll.NewProc("sqlite3_open_v2")
-		pClose = dll.NewProc("sqlite3_close")
-		pBusy = dll.NewProc("sqlite3_busy_timeout")
-		pErrmsg = dll.NewProc("sqlite3_errmsg")
-		pExec = dll.NewProc("sqlite3_exec")
-		pPrepareV2 = dll.NewProc("sqlite3_prepare_v2")
-		pFinalize = dll.NewProc("sqlite3_finalize")
-		pBindText = dll.NewProc("sqlite3_bind_text")
-		pBindInt64 = dll.NewProc("sqlite3_bind_int64")
-		pStep = dll.NewProc("sqlite3_step")
-		pColCount = dll.NewProc("sqlite3_column_count")
-		pColName = dll.NewProc("sqlite3_column_name")
-		pColText = dll.NewProc("sqlite3_column_text")
-		pColBytes = dll.NewProc("sqlite3_column_bytes")
-	})
-	return sqliteErr
-}
-
-type DB struct{ p uintptr }
-
-func cstrBytes(s string) []byte { return append([]byte(s), 0) }
-func goCStr(ptr uintptr) string {
-	if ptr == 0 {
-		return ""
-	}
-	var out []byte
-	for i := uintptr(0); i < 1<<20; i++ {
-		b := *(*byte)(unsafe.Pointer(ptr + i))
-		if b == 0 {
-			break
-		}
-		out = append(out, b)
-	}
-	return string(out)
-}
-func goCStrN(ptr uintptr, n int) string {
-	if ptr == 0 || n <= 0 {
-		return ""
-	}
-	return string(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), n))
-}
+// A statically linked, CGo-free driver avoids Windows DLL search-path ambiguity
+// and keeps the same on-disk SQLite/FTS5 schema as the native macOS driver.
+type DB struct{ p *sql.DB }
 
 func openSQLiteHandle(dir string) (*DB, error) {
-	if err := initSQLiteDLL(); err != nil {
+	dbPath := filepath.Join(dir, "history.sqlite3")
+	p, err := sql.Open("sqlite", dbPath)
+	if err != nil {
 		return nil, err
 	}
-	dbPath := filepath.Join(dir, "history.sqlite3")
-	cb := cstrBytes(dbPath)
-	d := &DB{}
-	r, _, _ := pOpenV2.Call(uintptr(unsafe.Pointer(&cb[0])), uintptr(unsafe.Pointer(&d.p)), sqliteOpenRW|sqliteOpenCreate|sqliteFullMutex, 0)
-	if r != sqliteOK {
-		return nil, d.err()
+	// Existing transaction helpers use separate BEGIN/COMMIT and query calls.
+	// Pin all operations to the same connection and preserve ordering.
+	p.SetMaxOpenConns(1)
+	p.SetMaxIdleConns(1)
+	if err = p.Ping(); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("SQLite: %w", err)
 	}
-	pBusy.Call(d.p, 5000)
+	d := &DB{p: p}
+	if err = d.exec("PRAGMA busy_timeout=5000"); err != nil {
+		d.close()
+		return nil, err
+	}
 	_ = os.Chmod(dbPath, 0600)
 	return d, nil
 }
-func (d *DB) err() error {
-	if d.p == 0 || pErrmsg == nil {
-		return errors.New("SQLite: handle closed")
+
+func (d *DB) exec(statement string) error {
+	if d == nil || d.p == nil {
+		return fmt.Errorf("SQLite: handle closed")
 	}
-	ptr, _, _ := pErrmsg.Call(d.p)
-	return fmt.Errorf("SQLite: %s", goCStr(ptr))
-}
-func (d *DB) exec(sql string) error {
-	cb := cstrBytes(sql)
-	r, _, _ := pExec.Call(d.p, uintptr(unsafe.Pointer(&cb[0])), 0, 0, 0)
-	if r != sqliteOK {
-		return d.err()
+	if _, err := d.p.Exec(statement); err != nil {
+		return fmt.Errorf("SQLite: %w", err)
 	}
 	return nil
 }
-func (d *DB) query(sql string, args ...any) ([]map[string]string, error) {
-	cb := cstrBytes(sql)
-	var st uintptr
-	r, _, _ := pPrepareV2.Call(d.p, uintptr(unsafe.Pointer(&cb[0])), ^uintptr(0), uintptr(unsafe.Pointer(&st)), 0)
-	if r != sqliteOK {
-		return nil, d.err()
+
+func (d *DB) query(statement string, args ...any) ([]map[string]string, error) {
+	if d == nil || d.p == nil {
+		return nil, fmt.Errorf("SQLite: handle closed")
 	}
-	defer pFinalize.Call(st)
-	transient := ^uintptr(0) // SQLITE_TRANSIENT = (sqlite3_destructor_type)-1
-	for i, a := range args {
-		idx := uintptr(i + 1)
-		switch v := a.(type) {
-		case string:
-			var ptr uintptr
-			b := []byte(v)
-			if len(b) > 0 {
-				ptr = uintptr(unsafe.Pointer(&b[0]))
-			}
-			rc, _, _ := pBindText.Call(st, idx, ptr, uintptr(len(b)), transient)
-			if rc != sqliteOK {
-				return nil, d.err()
-			}
-		case int:
-			rc, _, _ := pBindInt64.Call(st, idx, uintptr(int64(v)))
-			if rc != sqliteOK {
-				return nil, d.err()
-			}
-		case int64:
-			rc, _, _ := pBindInt64.Call(st, idx, uintptr(v))
-			if rc != sqliteOK {
-				return nil, d.err()
-			}
-		default:
-			return nil, fmt.Errorf("unsupported parameter")
-		}
+	rows, err := d.p.Query(statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("SQLite: %w", err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
 	}
 	out := []map[string]string{}
-	for {
-		rc, _, _ := pStep.Call(st)
-		if rc == sqliteDone {
-			return out, nil
+	for rows.Next() {
+		values := make([]sql.NullString, len(columns))
+		destinations := make([]any, len(columns))
+		for i := range values {
+			destinations[i] = &values[i]
 		}
-		if rc != sqliteRow {
-			return nil, d.err()
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, fmt.Errorf("SQLite: %w", err)
 		}
-		row := map[string]string{}
-		cnt, _, _ := pColCount.Call(st)
-		for j := uintptr(0); j < cnt; j++ {
-			np, _, _ := pColName.Call(st, j)
-			vp, _, _ := pColText.Call(st, j)
-			if vp != 0 {
-				nb, _, _ := pColBytes.Call(st, j)
-				row[goCStr(np)] = goCStrN(vp, int(int32(nb)))
+		row := make(map[string]string, len(columns))
+		for i, name := range columns {
+			if values[i].Valid {
+				row[name] = values[i].String
 			}
 		}
 		out = append(out, row)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("SQLite: %w", err)
+	}
+	return out, nil
 }
+
 func (d *DB) close() {
-	if d.p != 0 && pClose != nil {
-		pClose.Call(d.p)
-		d.p = 0
+	if d != nil && d.p != nil {
+		_ = d.p.Close()
+		d.p = nil
 	}
 }

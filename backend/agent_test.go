@@ -317,7 +317,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
 	fw, _ := zw.Create("version.txt")
-	_, _ = fw.Write([]byte("0.5.7-new"))
+	_, _ = fw.Write([]byte("0.5.8-new"))
 	_ = zw.Close()
 	zipBytes := zipBuf.Bytes()
 	zipSum := sha256.Sum256(zipBytes)
@@ -333,7 +333,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 		}
 		manifest := ReleaseManifest{
 			Repo:        "gusev1alex/LocalAIStudio",
-			Version:     "0.5.7",
+			Version:     "0.5.8",
 			PublishedAt: "2026-12-30T21:00:00Z",
 			Notes:       "Signed test release",
 			Assets: map[string]ReleaseAssetPin{
@@ -355,7 +355,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/gusev1alex/LocalAIStudio/releases/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v0.5.7",
+				"tag_name": "v0.5.8",
 				"assets": []map[string]any{
 					{"name": "release-manifest.json", "browser_download_url": srv.URL + "/dl/release-manifest.json", "size": len(mb)},
 					{"name": "release-manifest.json.sig", "browser_download_url": srv.URL + "/dl/release-manifest.json.sig", "size": 128},
@@ -419,7 +419,7 @@ func TestSignedGitHubUpdaterAndRollback(t *testing.T) {
 	if b, e := os.ReadFile(filepath.Join(targetInstall, "version.txt")); e != nil || string(b) != "0.5.1-old" {
 		t.Fatal("download changed live client")
 	}
-	if s.loadUpdaterConfig().Ready != "0.5.7" {
+	if s.loadUpdaterConfig().Ready != "0.5.8" {
 		t.Fatal("update not ready")
 	}
 	// The real exchange and rollback run in TestIsolatedUpdateHelper.

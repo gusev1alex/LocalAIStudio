@@ -57,7 +57,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Run Go test suite on Windows (winsqlite3.dll + FTS5)
+      - name: Run Go test suite on Windows (embedded SQLite + FTS5)
         working-directory: backend
         env:
           CGO_ENABLED: "0"
