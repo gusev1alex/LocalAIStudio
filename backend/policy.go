@@ -270,7 +270,10 @@ func (s *Studio) resourceState() map[string]any {
 	s.storageMu.Lock()
 	stats, _ := s.db.usageStats()
 	s.storageMu.Unlock()
-	for _, m := range s.models {
+	for _, m := range s.allModels() {
+		if m.Kind == "archive" {
+			continue
+		}
 		mp := s.modelPolicy(m)
 		effective, e := s.effectiveModel(m, mp)
 		if e != nil {

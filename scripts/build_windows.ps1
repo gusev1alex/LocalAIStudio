@@ -44,5 +44,5 @@ Copy-Item (Join-Path $Root "python\worker.py") $Res -Force
 Copy-Item (Join-Path $Root "python\voice.py") $Res -Force
 Copy-Item (Join-Path $Root "scripts\runtime.py") $Res -Force
 Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.md") $Res -Force
-Set-Content -Path (Join-Path $Res "studio-version.txt") -Value "0.5.7" -Encoding ASCII
+Set-Content -Path (Join-Path $Res "studio-version.txt") -Value "0.5.8" -Encoding ASCII
 Write-Host "Built Windows x64 bundle at $Bundle"

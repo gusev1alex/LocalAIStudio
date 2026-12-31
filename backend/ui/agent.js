@@ -1,7 +1,7 @@
 'use strict';
 window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModels,openOnboarding}) => {
  let run=null,runs=[],defaultWS='',comp=null,windows=[],busy=false,ctrl=null;
- let formState={goal:'',workspace:'',dryRun:false,maxIter:12,timeoutSec:300,perms:{workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false}};
+ let formState={goal:'',workspace:'',dryRun:false,maxIter:20,timeoutSec:300,perms:{workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false}};
 
  const statusLabel=s=>({running:'Выполняется',awaiting_approval:'Ожидает разрешения',paused:'На паузе',completed:'Выполнено',stopped:'Остановлено',failed:'Ошибка'}[s]||s||'Готов');
  const statusClass=s=>s==='completed'?'ok':s==='awaiting_approval'||s==='paused'?'wait':s==='failed'?'err':'';
@@ -48,7 +48,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   if($('#agentGoal'))formState.goal=$('#agentGoal').value;
   if($('#agentWS'))formState.workspace=$('#agentWS').value.trim()||defaultWS;
   if($('#agentDry'))formState.dryRun=$('#agentDry').checked;
-  if($('#agentIter'))formState.maxIter=Number($('#agentIter').value)||12;
+  if($('#agentIter'))formState.maxIter=Number($('#agentIter').value)||20;
   if($('#agentTimeout'))formState.timeoutSec=Number($('#agentTimeout').value)||300;
   for(const el of $$('[data-perm]'))formState.perms[el.dataset.perm]=el.checked;
  }
@@ -65,16 +65,16 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   root.innerHTML=`<section class="apage">
   <div class="ahead">
    <div><div class="eyebrow">ЛОКАЛЬНАЯ АВТОНОМНАЯ СТУДИЯ</div><h1>Агент<span class="muted">.</span></h1>
-   <p>Укажите задачу и рабочую папку.</p></div>
+   <p>Укажите задачу и рабочую папку. Агент проверяет результат и записывает выполненные действия.</p></div>
    <button type="button" class="subtle" id="agentOnboard">⚙ Мастер среды и разрешений</button>
   </div>
-  ${smallWarn?`<div class="awarn"><span><b>Ограничение компактной модели (${esc(picked.name)}):</b> ${esc(smallWarn)}</span><button type="button" class="achip" id="goAgentModels">Каталог 7B Tool / Vision ↗</button></div>`:''}
+  ${smallWarn?`<div class="awarn"><span><b>Модель (${esc(picked.name)}):</b> ${esc(smallWarn)}</span><button type="button" class="achip" id="goAgentModels">Каталог моделей ↗</button></div>`:''}
   <div class="acard">
    <div class="agent-dictation-wrap"><textarea id="agentGoal" class="agoal" aria-label="Задача агента" placeholder="Что нужно сделать?" ${busy?'disabled':''}>${esc(formState.goal)}</textarea><div class="agent-dictation-actions"><span id="dictateAgentStatus" class="dictate-status" role="status" aria-live="polite"></span><button type="button" class="dictate-btn" id="dictateAgent" aria-label="Диктовать через Whisper" ${busy?'disabled':''}></button></div></div>
    <div class="agrid essential-agent">
     <label>Модель агента<select id="agentModel" ${busy?'disabled':''}>${chatModels.map(m=>`<option value="${esc(m.id)}" ${m.id===picked?.id?'selected':''} ${!['ready','running'].includes(m.status)?'disabled':''}>${esc(m.name)}${!['ready','running'].includes(m.status)?' · не загружена':''}</option>`).join('')}</select></label>
    </div><details class="disclosure" data-disclosure="agent-advanced" ${window.studioDisclosure('agent-advanced')}><summary>Параметры выполнения</summary><div class="agrid">
-    <label>Лимит шагов<input id="agentIter" type="number" min="2" max="24" value="${formState.maxIter}" ${busy?'disabled':''}></label>
+    <label>Лимит шагов<input id="agentIter" type="number" min="1" max="60" value="${formState.maxIter}" ${busy?'disabled':''}></label>
     <label>Таймаут, с<input id="agentTimeout" type="number" min="30" max="900" step="30" value="${formState.timeoutSec}" ${busy?'disabled':''}></label>
 
    </div>
@@ -105,7 +105,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
     </div>
    </div>
    </details><div class="abar">
-    <span style="font-size:11px;color:#9d94ad">Модель получает текст и элементы доступности окна. Проверьте действия и держите секреты вне папки.</span>
+    <span style="font-size:11px;color:#9d94ad">Действия с файлами и окном проверяются по разрешениям. Go, Python и Node: изолированные проверки на macOS; Windows пока без запуска проектных тестов. Секреты храните вне выбранной папки.</span>
     <div style="display:flex;gap:8px">
      ${busy?`<button type="button" class="achip" id="pauseAgent">Пауза</button><button type="button" class="achip" id="stopAgent" style="color:#ffb8c9;border-color:#8a4b5d">■ Остановить</button>`:''}
      <button type="button" class="primary" id="startAgent" ${busy||!picked||!['ready','running'].includes(picked.status)?'disabled':''}>✦ Запустить агента</button>
@@ -144,7 +144,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
     <div>
      <h3>Журнал действий (${run.steps?.length||0})</h3>
      <div class="asteps">${(run.steps||[]).map(st=>`<div class="astep">
-      <div class="astep-head"><strong>#${st.index} · ${esc(({write_file:"Запись файла",read_file:"Чтение файла",finish_task:"Завершение",update_plan:"План",patch_file:"Правка",diff_file:"Сравнение",run_command:"Команда",search_files:"Поиск"})[st.tool]||st.tool)}</strong>
+      <div class="astep-head"><strong>#${st.index} · ${esc(({write_file:"Запись файла",read_file:"Чтение файла",finish_task:"Завершение",update_plan:"План",patch_file:"Правка",diff_file:"Сравнение",run_command:"Команда",project_check:"Проверка проекта",git_inspect:"Git · просмотр",search_files:"Поиск"})[st.tool]||st.tool)}</strong>
       <span style="font-size:10.5px;color:#b8aecb">${st.approved==='user'?'✓ Одобрено вами':st.approved==='denied'?'✕ Отклонено':'Авто'} · код ${st.exit_code} · ${st.duration_ms} мс</span></div>
       ${st.thought?`<div class="astep-thought">${esc(st.thought)}</div>`:''}
       ${st.error?`<div style="color:#ffafc2;margin-top:4px">${esc(st.error)}</div>`:''}
@@ -169,18 +169,6 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   $$('[data-perm]').forEach(el=>el.onchange=syncForm);
   $('#agentModel').onchange=e=>{selectModel(e.target.value);renderView()};
   $('#resetWS').onclick=()=>{formState.workspace=defaultWS;renderView()};
-
-  const templates={
-   mc:'Сделай мод localai_hello для Minecraft 26.1.2 на Fabric с командой /localai и приветствием «Привет из Local AI Studio!», скомпилируй реальный JAR, проверь метаданные fabric.mod.json и байткод, затем установи мод в отдельный профиль.',
-   mcdry:'Проверь локальную среду Java, Gradle и официальный манифест Minecraft 26.1.2 (Fabric) в режиме dry-run, создай и собери минимальный мод приветствия в workspace без изменения внешних папок.',
-   audit:'Изучи список файлов в текущем workspace, составь краткий план проверки и выведи отчёт о структуре каталога.'
-  };
-  $$('[data-tpl]').forEach(b=>b.onclick=()=>{
-   formState.goal=templates[b.dataset.tpl]||'';
-   if(b.dataset.tpl==='mcdry')formState.dryRun=true;
-   if(b.dataset.tpl==='mc')formState.dryRun=false;
-   renderView();
-  });
 
   $('#refreshWins').onclick=async()=>{
    if(!confirm('Показать локальный список окон для выбора? Модель не получит этот список.'))return;try{const j=await api('/api/computer/windows?consent=once');windows=j.windows||[];renderView()}catch(e){toast(e.message)}
@@ -210,7 +198,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   if($('#approveOnce'))$('#approveOnce').onclick=()=>streamEndpoint('/api/agent/approve',{run_id:run.id,approval_id:run.pending_approval.id,decision:'once'});
   if($('#approveScope'))$('#approveScope').onclick=()=>streamEndpoint('/api/agent/approve',{run_id:run.id,approval_id:run.pending_approval.id,decision:'scope'});
   if($('#denyStep'))$('#denyStep').onclick=()=>streamEndpoint('/api/agent/approve',{run_id:run.id,approval_id:run.pending_approval.id,decision:'deny'});
-  if($('#resumeAgent'))$('#resumeAgent').onclick=()=>streamEndpoint('/api/agent/resume',{run_id:run.id,more_iterations:6,note:$('#agentNote')?.value||''});
+  if($('#resumeAgent'))$('#resumeAgent').onclick=()=>streamEndpoint('/api/agent/resume',{run_id:run.id,more_iterations:20,note:$('#agentNote')?.value||''});
   $$('[data-run]').forEach(b=>b.onclick=async()=>{
    try{run=await api('/api/agent/runs?id='+encodeURIComponent(b.dataset.run));renderView()}catch(e){toast(e.message)}
   });

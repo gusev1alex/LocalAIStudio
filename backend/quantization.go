@@ -27,8 +27,31 @@ type ggufQuant struct {
 	bits float64
 }
 
-var quantTypes = map[uint32]ggufQuant{0: {"F32", 32}, 1: {"F16", 16}, 2: {"Q4_0", 4.8}, 3: {"Q4_1", 5.2}, 7: {"Q8_0", 8.5}, 8: {"Q5_0", 5.7}, 9: {"Q5_1", 6.1}, 10: {"Q2_K", 3.1}, 11: {"Q3_K_S", 3.7}, 12: {"Q3_K_M", 4.1}, 13: {"Q3_K_L", 4.4}, 14: {"Q4_K_S", 4.8}, 15: {"Q4_K_M", 5.1}, 16: {"Q5_K_S", 5.7}, 17: {"Q5_K_M", 5.9}, 18: {"Q6_K", 6.8}, 21: {"Q2_K_S", 3.1}, 32: {"BF16", 16}}
-var quantTargets = []ggufQuant{{"Q8_0", 8.5}, {"Q6_K", 6.8}, {"Q5_K_M", 5.9}, {"Q4_K_M", 5.1}, {"Q3_K_M", 4.1}, {"Q2_K", 3.1}}
+// general.file_type values are llama_ftype, not tensor-type enum values.
+var quantTypes = map[uint32]ggufQuant{
+	0: {"F32", 32}, 1: {"F16", 16}, 2: {"Q4_0", 4.8}, 3: {"Q4_1", 5.2},
+	7: {"Q8_0", 8.5}, 8: {"Q5_0", 5.7}, 9: {"Q5_1", 6.1},
+	10: {"Q2_K", 3.1}, 11: {"Q3_K_S", 3.7}, 12: {"Q3_K_M", 4.1},
+	13: {"Q3_K_L", 4.4}, 14: {"Q4_K_S", 4.8}, 15: {"Q4_K_M", 5.1},
+	16: {"Q5_K_S", 5.7}, 17: {"Q5_K_M", 5.9}, 18: {"Q6_K", 6.8},
+	19: {"IQ2_XXS", 2.0625}, 20: {"IQ2_XS", 2.3125}, 21: {"Q2_K_S", 2.9},
+	22: {"IQ3_XS", 3.3}, 23: {"IQ3_XXS", 3.0625}, 24: {"IQ1_S", 1.5625},
+	25: {"IQ4_NL", 4.5}, 26: {"IQ3_S", 3.4375}, 27: {"IQ3_M", 3.66},
+	28: {"IQ2_S", 2.5}, 29: {"IQ2_M", 2.7}, 30: {"IQ4_XS", 4.25},
+	31: {"IQ1_M", 1.75}, 32: {"BF16", 16}, 36: {"TQ1_0", 1.69},
+	37: {"TQ2_0", 2.06}, 38: {"MXFP4_MOE", 4.25}, 39: {"NVFP4", 4.5},
+	40: {"Q1_0", 1.125}, 41: {"Q2_0", 2.25}, 42: {"F8_E4M3", 8},
+	143: {"PTQ1_0", 1.75},
+}
+
+// Only formats feasible without a separate importance-matrix calibration.
+// Other imported quantizations may be loaded as-is, not synthesized here.
+var quantTargets = []ggufQuant{
+	{"Q8_0", 8.5}, {"Q6_K", 6.8}, {"Q5_K_M", 5.9}, {"Q5_K_S", 5.7},
+	{"Q5_0", 5.7}, {"Q4_K_M", 5.1}, {"Q4_K_S", 4.8}, {"Q4_0", 4.8},
+	{"Q3_K_L", 4.4}, {"Q3_K_M", 4.1}, {"Q3_K_S", 3.7},
+	{"Q2_K", 3.1}, {"Q2_K_S", 2.9},
+}
 
 // GGUF v2/v3 metadata only, bounded reads of keys; skip tensor data.
 func ggufType(path string) (ggufQuant, error) {
@@ -189,20 +212,22 @@ func (s *Studio) quantOptions(m Model, ctx int) []QuantOption {
 	if q, e := ggufType(m.Path); e == nil {
 		name = q.name + " · исходник"
 	}
-	options := []QuantOption{{"original", name, w, t, true}}
-	if m.Kind != "chat" || m.ID == "qwen7vl" || s.quantizer() == "" {
+	options := []QuantOption{{"original", name, w, t, modelFile(m.Path)}}
+	if m.Kind != "chat" || m.ID == "qwen7vl" {
 		return options
 	}
 	from, e := ggufType(m.Path)
 	if e != nil {
 		return options
 	}
+	canConvert := s.quantizer() != ""
 	for _, to := range quantTargets {
 		if to.bits >= from.bits {
 			continue
 		}
 		target := variantPath(s.data, m, to.name)
-		weight := int(float64(w) * to.bits / from.bits * 1.13)
+		// Mixed GGUF tensor layouts vary; this is a live approximate estimate.
+		weight := int(float64(w) * to.bits / from.bits * 1.03)
 		ok := false
 		if st, e := os.Stat(target); e == nil && modelFile(target) {
 			if q, e := ggufType(target); e == nil && q.name == to.name {
@@ -210,7 +235,9 @@ func (s *Studio) quantOptions(m Model, ctx int) []QuantOption {
 				ok = true
 			}
 		}
-		options = append(options, QuantOption{to.name, to.name, weight, weight + t - w, ok})
+		if ok || canConvert {
+			options = append(options, QuantOption{to.name, to.name, weight, weight + t - w, ok})
+		}
 	}
 	return options
 }
@@ -287,18 +314,24 @@ func (s *Studio) handleQuantize(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e.Error())
 		return
 	}
-	exe := s.quantizer()
-	if exe == "" {
-		fail(w, 409, "Установите llama-quantize рядом с llama-server")
-		return
-	}
 	if e = s.checkPack(r.Context(), m); e != nil {
 		fail(w, 409, e.Error())
 		return
 	}
 	s.stop()
 	target := variantPath(s.data, m, to.name)
-	if !modelFile(target) {
+	cached, cacheErr := ggufType(target)
+	if cacheErr != nil || cached.name != to.name {
+		exe := s.quantizer()
+		if exe == "" {
+			fail(w, 409, "Установите llama-quantize рядом с llama-server или скачайте готовый формат с Hugging Face")
+			return
+		}
+		// Never overwrite an unexpected file or silently apply a broken cache.
+		if _, statErr := os.Lstat(target); statErr == nil {
+			fail(w, 409, "Обнаружена некорректная кэшированная копия. Исходные веса сохранены; выберите другой формат или удалите повреждённую копию вручную.")
+			return
+		}
 		st, e := os.Stat(m.Path)
 		if e != nil {
 			fail(w, 409, "Исходные веса отсутствуют")
@@ -316,7 +349,11 @@ func (s *Studio) handleQuantize(w http.ResponseWriter, r *http.Request) {
 		defer os.Remove(output)
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 		defer cancel()
-		args := []string{"--allow-requantize", "--max-buffer-size", "256", m.Path, output, to.name}
+		args := []string{"--max-buffer-size", "256"}
+		if from.bits < 16 {
+			args = append(args, "--allow-requantize")
+		}
+		args = append(args, m.Path, output, to.name)
 		cmd := exec.CommandContext(ctx, exe, args...)
 		log, e := os.CreateTemp(s.data, "quantize-*.log")
 		if e != nil {

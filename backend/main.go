@@ -32,20 +32,24 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.7"
+const AppVersion = "0.5.8"
 
 type Model struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	Desc      string   `json:"desc"`
-	Caps      []string `json:"caps,omitempty"`
-	AgentNote string   `json:"agent_note,omitempty"`
-	Path      string   `json:"-"`
-	files     []asset
-	Remaining int64  `json:"remaining"`
-	Installed bool   `json:"installed"`
-	Source    string `json:"source"`
+	HFFile      string   `json:"hf_file,omitempty"`
+	HFRepo      string   `json:"hf_repo,omitempty"`
+	HFRevision  string   `json:"hf_revision,omitempty"`
+	StorageFile string   `json:"storage_file,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind"`
+	Desc        string   `json:"desc"`
+	Caps        []string `json:"caps,omitempty"`
+	AgentNote   string   `json:"agent_note,omitempty"`
+	Path        string   `json:"-"`
+	files       []asset
+	Remaining   int64  `json:"remaining"`
+	Installed   bool   `json:"installed"`
+	Source      string `json:"source"`
 
 	Size     int64  `json:"size"`
 	RAM      int    `json:"ram"`
@@ -67,6 +71,7 @@ type Runtime struct {
 	Done         chan struct{} `json:"-"`
 }
 type Studio struct {
+	hf             hfRegistry
 	devices        map[string]string
 	voice          voiceState
 	agent          agentState
@@ -155,7 +160,7 @@ func firstExecutable(paths ...string) string {
 func (s *Studio) catalog() []Model {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := append([]Model{}, s.models...)
+	out := s.allModels()
 	for i := range out {
 		m := &out[i]
 		complete := true
@@ -163,7 +168,14 @@ func (s *Studio) catalog() []Model {
 			m.Remaining, complete = m.remaining()
 			m.Installed = complete
 		}
-		if m.Kind == "chat" {
+		if m.Kind == "archive" {
+			m.Status = "download"
+			m.Detail = "Только хранение; запуск недоступен"
+			if complete {
+				m.Status = "stored"
+				m.Detail = "Локальные веса · только хранение"
+			}
+		} else if m.Kind == "chat" {
 			if complete && modelFile(m.Path) {
 				m.Status = "ready"
 				m.Detail = "GGUF · локальные веса"
@@ -232,6 +244,9 @@ func (s *Studio) find(id string) (Model, error) {
 			return m, nil
 		}
 	}
+	if m, ok := s.findHF(id); ok {
+		return m, nil
+	}
 	return Model{}, errors.New("Модель не найдена")
 }
 func (s *Studio) stopModel() {
@@ -273,7 +288,7 @@ func (s *Studio) start(ctx context.Context, m Model) (*Runtime, bool, error) {
 	}
 	key := secret()
 	cmd := exec.Command(s.python, s.worker, "serve", "--model", effective.Path, "--llama", s.llama, "--key", key, "--context", strconv.Itoa(mp.Context), "--mapping", "true")
-	device, layers := s.chatDevice(m)
+	device, layers := s.chatDevice(effective)
 	cmd.Args = append(cmd.Args, "--device", device, "--layers", layers)
 	log, _ := os.OpenFile(filepath.Join(s.data, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if log != nil {
@@ -641,7 +656,7 @@ func (s *Studio) generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, e := s.find(id)
-	if e != nil || m.Kind == "chat" {
+	if e != nil || (m.Kind != "photo" && m.Kind != "video" && m.Kind != "audio") {
 		fail(w, 400, "Выберите медиамодель")
 		return
 	}
@@ -893,6 +908,12 @@ func (s *Studio) handler() http.Handler {
 			s.handleComputerPreview(w, r)
 		case "/api/updater":
 			s.handleUpdater(w, r)
+		case "/api/hf/search":
+			s.handleHFSearch(w, r)
+		case "/api/hf/repo":
+			s.handleHFRepo(w, r)
+		case "/api/hf/import":
+			s.handleHFImport(w, r)
 		case "/api/models":
 			writeJSON(w, 200, s.catalog())
 		case "/api/voice/presets":
@@ -935,7 +956,7 @@ func (s *Studio) handler() http.Handler {
 					return
 				}
 				defer s.unlock()
-				for _, m := range s.models {
+				for _, m := range s.allModels() {
 					if mp, ok := p.Models[m.ID]; ok {
 						if _, e := s.effectiveModel(m, mp); e != nil {
 							fail(w, 400, e.Error())
@@ -1129,6 +1150,7 @@ func main() {
 		}
 	}
 	s.setupPacks(modeldir)
+	s.loadHFModels()
 	s.loadPolicy()
 	var dbErr error
 	s.db, dbErr = openStore(*data)

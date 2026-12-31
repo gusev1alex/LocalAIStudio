@@ -279,7 +279,7 @@ func (s *Studio) presets(w http.ResponseWriter, r *http.Request) {
 				a.Model = p.Model
 			}
 			validModel := a.Model == "qwen2" || a.Model == "qwen4" || a.Model == "qwen08"
-			if len(s.models) > 0 {
+			if len(s.allModels()) > 0 {
 				m, err := s.find(a.Model)
 				validModel = err == nil && m.Kind == "chat"
 			}
