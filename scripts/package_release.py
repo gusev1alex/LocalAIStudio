@@ -29,7 +29,7 @@ for target,folder in [('darwin-arm64',source/'Local AI Studio.app'),('windows-am
             zi.external_attr=(stat.S_IFREG|(0o755 if p.stat().st_mode & 0o111 else 0o644))<<16
             z.writestr(zi,data,compress_type=zipfile.ZIP_DEFLATED)
     assets[target]=dict(name=archive.name,url=f"https://github.com/{repo}/releases/download/v{version}/{archive.name}",size=archive.stat().st_size,sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
-manifest=dict(version=version,repo=repo,assets=assets,published_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),notes="Local AI Studio 0.5.7 · Windows statically linked SQLite/FTS5 storage, no system DLL dependency")
+manifest=dict(version=version,repo=repo,assets=assets,published_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),notes="Local AI Studio 0.5.7 · Windows embedded SQLite/FTS5 and verified model downloads")
 (out/'release-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
 (out/'release-public-key.hex').write_text(key+"\n")
 (out/'SHA256SUMS').write_text("".join(a["sha256"]+"  "+a["name"]+"\n" for a in assets.values()))

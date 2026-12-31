@@ -107,6 +107,22 @@ func checkFile(ctx context.Context, p string, a asset) error {
 		return e
 	}
 	defer f.Close()
+	return checkOpenFile(ctx, f, a)
+}
+
+// Verify the exact open handle. Windows byte-range locks correctly prevent
+// opening a second handle for a partial download while its writer owns the lock.
+func checkOpenFile(ctx context.Context, f *os.File, a asset) error {
+	st, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	if !st.Mode().IsRegular() || st.Size() != a.Size {
+		return errors.New("Размер файла не совпадает")
+	}
+	if _, e = f.Seek(0, io.SeekStart); e != nil {
+		return e
+	}
 	h := sha256.New()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -294,7 +310,7 @@ func (s *Studio) transfer(ctx context.Context, a asset, progress func(int64)) er
 	if e = f.Sync(); e != nil {
 		return e
 	}
-	if e = checkFile(ctx, p, a); e != nil {
+	if e = checkOpenFile(ctx, f, a); e != nil {
 		if errors.Is(e, errDigest) {
 			_ = f.Truncate(0)
 		}
@@ -302,6 +318,11 @@ func (s *Studio) transfer(ctx context.Context, a asset, progress func(int64)) er
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	opened, statErr := f.Stat()
+	current, pathErr := os.Lstat(p)
+	if statErr != nil || pathErr != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
+		return errors.New("Временный файл изменился во время проверки")
 	}
 	if e = os.Link(p, a.path); e != nil {
 		return e
