@@ -435,7 +435,7 @@ func trustedProjectExecutable(program string) (string, error) {
 }
 func projectEnvironment(base, bin string) []string {
 	dir := filepath.Dir(bin)
-	return []string{"HOME=" + filepath.Join(base, "home"), "TMPDIR=" + filepath.Join(base, "tmp"), "TMP=" + filepath.Join(base, "tmp"), "TEMP=" + filepath.Join(base, "tmp"), "PATH=" + dir + ":/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C", "GOCACHE=" + filepath.Join(base, "gocache"), "GOMODCACHE=" + filepath.Join(base, "gomodcache"), "GOPATH=" + filepath.Join(base, "gopath"), "GOENV=off", "GOTELEMETRY=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOVCS=*:off", "GOWORK=off", "CGO_ENABLED=0", "GOMAXPROCS=2", "PYTHONNOUSERSITE=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_DISCOVERY_ACROSS_FILESYSTEM=0", "GIT_NO_REPLACE_OBJECTS=1"}
+	return []string{"HOME=" + filepath.Join(base, "home"), "TMPDIR=" + filepath.Join(base, "tmp"), "TMP=" + filepath.Join(base, "tmp"), "TEMP=" + filepath.Join(base, "tmp"), "PATH=" + dir + ":/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C", "GOCACHE=" + filepath.Join(base, "gocache"), "GOMODCACHE=" + filepath.Join(base, "gomodcache"), "GOPATH=" + filepath.Join(base, "gopath"), "GOENV=off", "GOTELEMETRY=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOVCS=*:off", "GOWORK=off", "CGO_ENABLED=0", "GOMAXPROCS=2", "PYTHONNOUSERSITE=1", "OPENSSL_CONF=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_DISCOVERY_ACROSS_FILESYSTEM=0", "GIT_NO_REPLACE_OBJECTS=1"}
 }
 
 type gitInspectRequest struct {

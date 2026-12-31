@@ -134,7 +134,7 @@ function updatePanel(up){
  up.activity||up.failure||(ready?'Готова версия '+up.ready:up.result)||(!up.enabled?'Обновления выключены. Запросы к GitHub не отправляются.':up.last_checked?'Последняя проверка · '+new Date(up.last_checked*1000).toLocaleString():'Можно запустить проверку вручную.');
  return `<div class="section-label">Обновления · GitHub Releases</div>
  <section class="card update-card">
- <div class="row"><strong>Local AI Studio · v${esc(up.current_version||'0.5.8')}</strong><span>${up.background?'Автоматически':up.enabled?'Вручную':'Выключено'}</span></div>
+ <div class="row"><strong>Local AI Studio · v${esc(up.current_version||'0.5.9')}</strong><span>${up.background?'Автоматически':up.enabled?'Вручную':'Выключено'}</span></div>
  <label class="chk"><input type="checkbox" id="updaterToggle" ${up.enabled?'checked':''}> Разрешить проверку и загрузку обновлений</label>
  <label class="chk"><input type="checkbox" id="updaterAuto" ${up.background?'checked':''} ${!up.enabled||scheduled?'disabled':''}> Искать и загружать в фоне каждые 6 часов</label>
  <small>Только ${esc(up.pinned_repository)}. Подпись и SHA-256 проверяются до установки. Замена приложения требует подтверждения.</small>
@@ -175,7 +175,7 @@ async function openOnboarding(){
   $('#onboardDialog')?.remove();
   const d=document.createElement('dialog');d.id='onboardDialog';d.className='context-dialog';
   const rt=info.runtimes||{},cp=info.computer_permissions||{};
-  d.innerHTML=`<div class="row"><h3>Мастер среды и разрешений · v0.5.8</h3><button class="subtle" id="closeOnboard" aria-label="Закрыть">×</button></div>
+  d.innerHTML=`<div class="row"><h3>Мастер среды и разрешений · v0.5.9</h3><button class="subtle" id="closeOnboard" aria-label="Закрыть">×</button></div>
   <p><strong>${esc(info.chip)}</strong> · ${esc(info.os)}/${esc(info.arch)} · RAM ${Math.round((info.ram_mib||0)/1024)} ГБ (свободно ~${info.free_pct??'—'}%) · Диск ${info.disk_gib?.toFixed(1)||'—'} ГиБ.<br><small>Каталог данных: <code>${esc(info.data_dir)}</code></small></p>
   <div class="section-label">Доступные ускорители (честное автоопределение)</div>
   <div class="onboard-grid">${(info.backends||[]).map(b=>`<div class="onboard-box"><strong>${b.available?'✓':'○'} ${esc(b.name)}</strong><span style="color:${b.available?'#a8ecc8':'#b3a8c4'}">${esc(b.note)}</span></div>`).join('')}</div>

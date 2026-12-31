@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.8"
+const AppVersion = "0.5.9"
 
 type Model struct {
 	HFFile      string   `json:"hf_file,omitempty"`
