@@ -227,7 +227,22 @@ func TestAgentOrchestrationApprovalPauseAndResume(t *testing.T) {
 	if e := os.MkdirAll(filepath.Join(tmp, "ws"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	startBody := `{"allow_root":true,"goal":"Создай hello.txt","model":"qwen2","workspace":"` + filepath.ToSlash(filepath.Join(tmp, "ws")) + `","max_iterations":6,"timeout_sec":60,"permissions":{"workspace_write":false}}`
+	// Windows t.TempDir can be returned with an 8.3 alias; the production API
+	// correctly requires an explicit canonical path. Resolve the fixture first
+	// and JSON-encode the path rather than hand-assembling Windows separators.
+	canonicalWS, err := filepath.EvalSymlinks(filepath.Join(tmp, "ws"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"allow_root": true, "goal": "Создай hello.txt", "model": "qwen2",
+		"workspace": canonicalWS, "max_iterations": 6, "timeout_sec": 60,
+		"permissions": map[string]bool{"workspace_write": false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startBody := string(body)
 	w1 := httptest.NewRecorder()
 	s.handleAgentStart(w1, httptest.NewRequest("POST", "/api/agent/start", strings.NewReader(startBody)))
 	if w1.Code != 200 || !strings.Contains(w1.Body.String(), `"awaiting_approval"`) {
