@@ -44,3 +44,52 @@ header{padding:0 20px;box-shadow:none;border-bottom:1px solid #ffffff0b}
 @media(max-width:620px){.sidebar-open .sidebar{z-index:10}.sidebar-open main{z-index:auto}.sidebar-open #toggleSidebar{z-index:11}.sidebar-open .history{min-height:44px}.sidebar-open .history-search:not([hidden]){display:block}.sidebar-open .sidebar .caption{display:flex}}
 .navic{display:inline-grid;place-items:center;flex:0 0 18px}.navic svg,.history-title button svg{width:17px;height:17px}.history-title button{display:grid;place-items:center;padding:4px 7px}.history-title button svg{width:15px;height:15px}
 .budget-note{font-size:11px;color:#aca5b6;padding:7px 0}
+
+/* Quiet surfaces: hierarchy through tone and spacing, never decorative strokes. */
+.sidebar,header,.sidebar nav+nav,.new,.composer,.composer:focus-within,
+.card,.model-card,.acard,.catalog .model-card,.catalog .picked,.device-stat,
+.stage,.vbox,.apage .awarn,.apage .agoal,.studio-grid .card textarea,
+.catalog .filters button,.catalog .filters [aria-pressed=true],
+.metric,.context-dialog,.history-search,.policy-grid input,.policy-grid select,
+.vpage select,.vpage textarea,#presetName,#presetEditor,.vpage button:not(.primary),
+.apage .aws-row input,.apage .aws-row select,.apage .agrid select,.apage .agrid input,
+.apage .achip,.apage .acomp,.apage .ascopes,.apage .abar,.apage .arun-btn,
+.apage .astep,.apage .aapproval,.apage .abadge,.vpage details{
+ border-color:transparent!important;box-shadow:none
+}
+.disclosure,.disclosure[open]>summary{border-color:transparent!important}
+.annotation,.policy-model,.table div,#voiceLog>div,.apage .astep-head,
+.apage .alayout>div,.apage .aruns,.apage .ahead,.apage .aplan li{
+ border-color:transparent!important
+}
+.sidebar nav+nav{margin-top:12px;padding-top:0}
+header{background:var(--base);box-shadow:none}
+.new{background:#ffffff07}
+.composer{background:#302e34}
+.composer:focus-within{background:#35323a}
+.card,.acard,.catalog .model-card,.device-stat{background:#2c2a30}
+.catalog .picked{background:#352e40}
+.catalog .filters [aria-pressed=true]{background:#ad8aec20;color:#d7c3ff}
+.catalog .filters button{background:transparent}
+.disclosure{background:transparent}
+.disclosure>summary{padding:10px 12px;background:#ffffff05}
+.disclosure>summary:hover{background:#ffffff0b}
+.disclosure[open]>summary{background:#ffffff08}
+.disclosure[open]{background:#ffffff03}
+.disclosure .notice{background:#ffffff04}
+.metric{padding:3px 6px}
+.apage .agrid input,.apage .agrid select,.apage .aws-row input,.apage .aws-row select,
+.vpage select,.vpage textarea,#presetName,.policy-grid input,.policy-grid select{
+ background:#ffffff07
+}
+.apage .aapproval{background:#542c3e45}
+.context-dialog{background:#302d35}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{
+ outline:2px solid #d5bcff!important;outline-offset:3px
+}
+.ring-button{display:grid;place-items:center;min-width:31px;height:31px;padding:3px;border-radius:8px;line-height:0}
+.resource-ring{display:block;width:25px;height:25px;flex-shrink:0}
+@media(max-width:620px){.ring-button{min-width:27px;height:29px;padding:2px}.resource-ring{width:24px;height:24px}}
+/* The whole composer changes tone on focus; avoid a rectangle inside the field. */
+.composer textarea:focus-visible{outline:none!important}
+.composer:has(textarea:focus-visible){background:#39363e}
