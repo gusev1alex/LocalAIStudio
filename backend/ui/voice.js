@@ -17,8 +17,8 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   $('#voiceStop').hidden=!current
   $('#backChat').disabled=!!current
   $('#voiceFinish').hidden=!current?.recording
-  $('#voiceStart').hidden=!!current
-  $('#voicePTT').hidden=!!current&&!(current.mode==='ptt'&&!current.ended)
+  $('#grantQuick').hidden=!!current||access==='yes'||access==='test';$('#grantQuick').textContent=access==='denied'?'Проверить доступ':'Разрешить микрофон';$('#voiceStart').hidden=!!current||access!=='yes'
+  $('#voicePTT').hidden=access!=='yes'||!!current&&!(current.mode==='ptt'&&!current.ended)
   $('#voiceStart').disabled=$('#voicePTT').disabled=access!=='yes'||busySave||!!recordingPreset
   $('#voiceInterrupt').hidden=!current||current.recording||!current.canInterrupt||access!=='yes'
   $('#voicePanel').disabled=!!current||busySave
@@ -30,7 +30,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   if(!$('#grant'))return
   $('#grant').textContent=access==='yes'?'Обновить входы':access==='denied'?'Проверить доступ':access==='test'?'Демо без микрофона':'Разрешить микрофон'
   $('#grant').disabled=access==='test'
-  if(access==='denied')state(nativeMic()?'macOS → Конфиденциальность и безопасность → Микрофон':'Разрешите микрофон в настройках браузера')
+  if(access==='test')state('Демо без микрофона');else if(access==='denied')state(nativeMic()?'macOS → Конфиденциальность и безопасность → Микрофон':'Разрешите микрофон в настройках браузера')
   const list=devices.map(x=>({ID:x.id,Name:x.name}))
   if(cfg.Device&&!selected(list,cfg.Device))list.push({ID:cfg.Device,Name:'Вход недоступен'})
   $('#voiceDevice').innerHTML=options(list,cfg.Device,'Системный вход')
@@ -340,7 +340,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
   const el=$('#content')
   if(recordingPreset&&el.querySelector('#presetEditor')){update();return}
   if(!cfg){el.textContent='Загружаю настройки…';api('/api/voice/presets').then(p=>{cfg=p;if(el.textContent==='Загружаю настройки…')render()}).catch(e=>toast(e.message));return}
-  el.innerHTML=window.voiceMarkup
+  el.innerHTML=window.voiceMarkup;$('#voiceAdvanced').open=!!window.studioDisclosure('voice-advanced')
   $('#voiceLoop').checked=!cfg.SingleTurn
   $('#voiceLoop').onchange=async()=>{if(!await settings())render()}
   $('#voiceModel').innerHTML=models()
@@ -355,7 +355,7 @@ window.createVoice = ({$,esc,api,toast,models,selectModel,conversation,send,refr
    }
    node.onchange=async()=>{if(!await settings())render()}
   }
-  $('#grant').onclick=()=>mic('permission')
+  $('#grant').onclick=()=>mic('permission');$('#grantQuick').onclick=()=>mic('permission')
   $('#voiceStart').onclick=()=>{live=$('#voiceLoop').checked;start('auto')}
   const ptt=$('#voicePTT')
   const release=()=>{if(!current||current.mode!=='ptt')return;if(current.recording)finish();else if(!current.ended)stop('Удерживайте до начала записи')}

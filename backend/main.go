@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.3"
+const AppVersion = "0.5.4"
 
 type Model struct {
 	ID        string   `json:"id"`

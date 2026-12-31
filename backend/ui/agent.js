@@ -65,32 +65,29 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
   root.innerHTML=`<section class="apage">
   <div class="ahead">
    <div><div class="eyebrow">ЛОКАЛЬНАЯ АВТОНОМНАЯ СТУДИЯ</div><h1>Агент<span class="muted">.</span></h1>
-   <p>Работа с файлами, проверка кода и сборка модов Fabric. Отдельно можно выбрать окно для управления через доступность.</p></div>
+   <p>Укажите задачу и рабочую папку.</p></div>
    <button type="button" class="subtle" id="agentOnboard">⚙ Мастер среды и разрешений</button>
   </div>
   ${smallWarn?`<div class="awarn"><span><b>Ограничение компактной модели (${esc(picked.name)}):</b> ${esc(smallWarn)}</span><button type="button" class="achip" id="goAgentModels">Каталог 7B Tool / Vision ↗</button></div>`:''}
   <div class="acard">
-   <div class="atemplates">
-    <button type="button" class="achip" data-tpl="mc" ${busy?'disabled':''}>⛏ Мод Minecraft 26.1.2 (Fabric)</button>
-    <button type="button" class="achip" data-tpl="mcdry" ${busy?'disabled':''}>🧪 Dry-run проверка Minecraft и Java</button>
-    <button type="button" class="achip" data-tpl="audit" ${busy?'disabled':''}>🔍 Проверка файлов workspace</button>
-   </div>
-   <textarea id="agentGoal" class="agoal" aria-label="Задача агента" placeholder="Например: Сделай мод localai_hello для Minecraft 26.1.2 на Fabric с командой /localai и приветствием, собери JAR, проверь метаданные и установи в отдельный профиль." ${busy?'disabled':''}>${esc(formState.goal)}</textarea>
-   <div class="agrid">
+   <textarea id="agentGoal" class="agoal" aria-label="Задача агента" placeholder="Что нужно сделать?" ${busy?'disabled':''}>${esc(formState.goal)}</textarea>
+   <div class="agrid essential-agent">
     <label>Модель агента<select id="agentModel" ${busy?'disabled':''}>${chatModels.map(m=>`<option value="${esc(m.id)}" ${m.id===picked?.id?'selected':''} ${!['ready','running'].includes(m.status)?'disabled':''}>${esc(m.name)}${!['ready','running'].includes(m.status)?' · не загружена':''}</option>`).join('')}</select></label>
+   </div><details class="disclosure" data-disclosure="agent-advanced" ${window.studioDisclosure('agent-advanced')}><summary>Параметры выполнения</summary><div class="agrid">
     <label>Лимит шагов<input id="agentIter" type="number" min="2" max="24" value="${formState.maxIter}" ${busy?'disabled':''}></label>
     <label>Таймаут, с<input id="agentTimeout" type="number" min="30" max="900" step="30" value="${formState.timeoutSec}" ${busy?'disabled':''}></label>
-    <label class="adry"><input id="agentDry" type="checkbox" ${formState.dryRun?'checked':''} ${busy?'disabled':''}> Dry-run (без внешних путей)</label>
+
    </div>
-   <label style="display:block;margin-top:10px;font-size:11px;color:#c2b8d1">Рабочая папка · укажите полный путь к существующему проекту</label>
+   </details><label style="display:block;margin-top:10px;font-size:11px;color:#c2b8d1">Рабочая папка · укажите полный путь к существующему проекту</label>
    <div class="aws-row">
     <input id="agentWS" placeholder="Песочница Studio · отдельная папка по умолчанию" value="${formState.workspace===defaultWS?'':esc(formState.workspace)}" aria-label="Путь workspace" ${busy?'disabled':''}>
     <button type="button" class="achip" id="resetWS" ${busy?'disabled':''}>Песочница Studio</button>
    </div>
    <div class="ascopes">
+    <label class="adry"><input id="agentDry" type="checkbox" ${formState.dryRun?'checked':''} ${busy?'disabled':''}> Dry-run (без внешних путей)</label>
     <label class="chk"><input type="checkbox" data-perm="workspace_write" ${formState.perms.workspace_write?'checked':''} ${busy?'disabled':''}> Создавать новые файлы без запроса</label>
    </div>
-   <div class="acomp">
+   <details class="disclosure" data-disclosure="computer-use" ${window.studioDisclosure('computer-use')}><summary>Computer Use${comp?.window_id?' · окно выбрано':' · отключено'}</summary><div class="acomp">
     <div class="acomp-row">
      <strong style="font-size:12px">Computer Use · изоляция одного окна (opt-in)</strong>
      <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -107,7 +104,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
      <button type="button" class="achip" id="refreshWins" ${busy?'disabled':''}>Список окон</button>
     </div>
    </div>
-   <div class="abar">
+   </details><div class="abar">
     <span style="font-size:11px;color:#9d94ad">Модель получает текст и элементы доступности окна. Проверьте действия и держите секреты вне папки.</span>
     <div style="display:flex;gap:8px">
      ${busy?`<button type="button" class="achip" id="pauseAgent">Пауза</button><button type="button" class="achip" id="stopAgent" style="color:#ffb8c9;border-color:#8a4b5d">■ Остановить</button>`:''}
