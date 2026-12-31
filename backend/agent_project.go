@@ -27,10 +27,12 @@ import (
 // user's project. The tool is explicitly approved per invocation. Untrusted
 // project code must not execute if OS enforcement is unavailable.
 type projectCheckRequest struct {
-	Program string   `json:"program"`
-	Args    []string `json:"args"`
-	Cwd     string   `json:"cwd,omitempty"`
-	Output  string   `json:"output,omitempty"`
+	Program             string   `json:"program"`
+	Args                []string `json:"args"`
+	Cwd                 string   `json:"cwd,omitempty"`
+	Output              string   `json:"output,omitempty"`
+	OfflineDependencies bool     `json:"offline_dependencies,omitempty"`
+	cachePlan           projectCachePlan
 }
 
 var projectPackage = regexp.MustCompile(`^\./[a-zA-Z0-9_][a-zA-Z0-9_./-]*$`)
@@ -85,6 +87,16 @@ func parseProjectCheck(root *os.Root, raw json.RawMessage) (projectCheckRequest,
 		}
 		if _, e := root.Lstat(q.Output); !os.IsNotExist(e) {
 			return q, errors.New("Файл назначения уже существует или недоступен. Перезапись запрещена")
+		}
+	}
+	if q.OfflineDependencies {
+		if q.Program != "go" {
+			return q, errors.New("Офлайн-кэш зависимостей доступен только для Go")
+		}
+		var err error
+		q.cachePlan, err = projectCacheManifest(root, q.Cwd)
+		if err != nil {
+			return q, err
 		}
 	}
 	return q, nil
@@ -212,13 +224,23 @@ func projectCheckSummary(q projectCheckRequest) string {
 	if q.Output != "" {
 		summary += " · соберёт один macOS-исполняемый файл (-o в приватной копии) и сохранит только новый " + q.Output + " · без перезаписи и запуска"
 	}
+	if q.OfflineDependencies {
+		summary += " · разовый импорт только известных публичных SQLite Go модулей из локального кэша, сверка h1 из go.sum (без онлайн-проверки происхождения), manifest SHA-256=" + q.cachePlan.Fingerprint + " · версии: " + strings.Join(q.cachePlan.names(), ", ")
+	}
+
 	return summary
 }
 
 func runProjectCheck(ctx context.Context, root *os.Root, raw json.RawMessage) (string, int, error) {
+	return runProjectCheckApproved(ctx, root, raw, "")
+}
+func runProjectCheckApproved(ctx context.Context, root *os.Root, raw json.RawMessage, approvalFingerprint string) (string, int, error) {
 	q, e := parseProjectCheck(root, raw)
 	if e != nil {
 		return "", -1, e
+	}
+	if q.OfflineDependencies && (approvalFingerprint == "" || approvalFingerprint != q.cachePlan.Fingerprint) {
+		return "", -1, errors.New("Манифест зависимостей не соответствует разовому подтверждению")
 	}
 	if runtime.GOOS != "darwin" {
 		return "", -1, errors.New("Изолированные проверки проектов пока доступны на macOS. Непроверенный проектный код не будет запущен на этой платформе.")
@@ -255,6 +277,22 @@ func runProjectCheck(ctx context.Context, root *os.Root, raw json.RawMessage) (s
 			return "", -1, e
 		}
 	}
+	var imported cachedImportStats
+	if q.OfflineDependencies {
+		stageRoot, err := os.OpenRoot(stage)
+		if err != nil {
+			return "", -1, err
+		}
+		stagedPlan, err := projectCacheManifest(stageRoot, q.Cwd)
+		stageRoot.Close()
+		if err != nil || stagedPlan.Fingerprint != approvalFingerprint {
+			return "", -1, errors.New("Манифест изменился после подтверждения или не вошёл в копию")
+		}
+		imported, err = loadPinnedProjectCache(ctx, base, stagedPlan)
+		if err != nil {
+			return "", -1, err
+		}
+	}
 	args := append([]string(nil), q.Args...)
 	if q.Program == "go" {
 		if args[0] == "test" {
@@ -271,6 +309,9 @@ func runProjectCheck(ctx context.Context, root *os.Root, raw json.RawMessage) (s
 	} else if q.Program == "python3" {
 		args = append([]string{"-E", "-s", "-B", "-S"}, args...)
 	}
+	if q.OfflineDependencies {
+		args = append([]string{args[0], "-mod=readonly"}, args[1:]...)
+	}
 	env := projectEnvironment(base, bin)
 	out, code, e := runProjectSandbox(ctx, base, cwd, "", bin, args, env)
 	testCount, isTest, cleanLogs := verifiedProjectTestCount(q, out)
@@ -283,6 +324,10 @@ func runProjectCheck(ctx context.Context, root *os.Root, raw json.RawMessage) (s
 		out = "[вывод скрыт: потенциальные секреты]"
 	}
 	result := map[string]any{"program": q.Program, "args": q.Args, "cwd": q.Cwd, "exit_code": code, "isolated": true, "network": false, "snapshot": stats, "logs": out, "note": "Проверена приватная копия исходников; скрытые файлы, секреты, бинарники и кэши исключены. Зависимости доступны только при наличии в копии (например vendor). Не установка и не запуск сервиса на хосте."}
+	if q.OfflineDependencies {
+		result["offline_cache"] = imported
+		result["note"] = "Проверена приватная копия исходников с разовым импортом известных публичных SQLite Go модулей, проверенных по h1 manifest. Интернет и прямой доступ к host cache отключены; произвольные пакеты не поддерживаются."
+	}
 	if isTest {
 		result["passed_tests"] = testCount
 	}

@@ -1,15 +1,18 @@
 'use strict';
 window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModels,openOnboarding}) => {
- let run=null,runs=[],defaultWS='',comp=null,windows=[],busy=false,ctrl=null;
- let formState={goal:'',workspace:'',dryRun:false,maxIter:20,timeoutSec:300,perms:{workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false}};
+ let run=null,runs=[],defaultWS='',comp=null,windows=[],busy=false,ctrl=null,knowledge=[],knowledgeProvider='';
+ let formState={goal:'',workspace:'',dryRun:false,maxIter:20,timeoutSec:300,perms:{workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false,web_read:false,web_memory:false}};
 
+ const safeSourceURL=v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}};
+ const sourceLink=(url,title)=>{const href=safeSourceURL(url);return href?`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="color:#bfa5ff">${esc(title||url)}</a>`:esc(title||url)};
+ const runSources=()=>{const out=[],ids=new Set();for(const st of run?.steps||[]){if(!['web_search','web_fetch','knowledge_search'].includes(st.tool)||st.exit_code!==0)continue;try{for(const r of JSON.parse(st.output).sources||[]){if(r.url&&!ids.has(r.url)){out.push(r);ids.add(r.url)}}}catch{}}return out};
  const statusLabel=s=>({running:'Выполняется',awaiting_approval:'Ожидает разрешения',paused:'На паузе',completed:'Выполнено',stopped:'Остановлено',failed:'Ошибка'}[s]||s||'Готов');
  const statusClass=s=>s==='completed'?'ok':s==='awaiting_approval'||s==='paused'?'wait':s==='failed'?'err':'';
  const stepIcon=s=>({done:'✓',in_progress:'◉',failed:'✕'}[s]||'○');
 
  async function loadMeta(){
   try{
-   const [r,c]=await Promise.all([api('/api/agent/runs'),api('/api/computer/state')]);
+   const [r,c,k]=await Promise.all([api('/api/agent/runs'),api('/api/computer/state'),api('/api/knowledge')]);knowledge=k.items||[];knowledgeProvider=k.provider||'';
    runs=r.runs||[];defaultWS=r.default_workspace||'';comp=c;
    if(!formState.workspace)formState.workspace=defaultWS;
   }catch(e){toast(e.message)}
@@ -86,7 +89,9 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
    <div class="ascopes">
     <label class="adry"><input id="agentDry" type="checkbox" ${formState.dryRun?'checked':''} ${busy?'disabled':''}> Dry-run (без внешних путей)</label>
     <label class="chk"><input type="checkbox" data-perm="workspace_write" ${formState.perms.workspace_write?'checked':''} ${busy?'disabled':''}> Создавать новые файлы без запроса</label>
-   </div>
+    <label class="chk"><input type="checkbox" data-perm="web_read" ${formState.perms.web_read?'checked':''} ${busy?'disabled':''}> Интернет · запрос разрешения на каждый поиск/URL</label>
+    <label class="chk"><input type="checkbox" data-perm="web_memory" ${formState.perms.web_memory?'checked':''} ${busy?'disabled':''}> База знаний · локальный поиск и сохранение источников по разрешению</label>
+   </div><div style="font-size:11px;color:#a79eb8;margin:6px 0">${esc(knowledgeProvider||'Wikipedia · только энциклопедический поиск')}. Полный веб-поиск: BRAVE_SEARCH_API_KEY или разрешённый HTTPS LOCALAI_SEARXNG_URL. Модель не отправляет файлы; запрос/URL виден перед одобрением.</div>
    <details class="disclosure" data-disclosure="computer-use" ${window.studioDisclosure('computer-use')}><summary>Computer Use${comp?.window_id?' · окно выбрано':' · отключено'}</summary><div class="acomp">
     <div class="acomp-row">
      <strong style="font-size:12px">Computer Use · изоляция одного окна (opt-in)</strong>
@@ -134,6 +139,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
      ${!busy&&['paused','stopped','failed'].includes(run.status)&&!run.pending_approval?`<button type="button" class="achip" id="resumeAgent">▶ Продолжить</button><input id="agentNote" placeholder="Уточнение задачи">`:''}
     </div>
    </div>
+   ${runSources().length?`<details class="disclosure"><summary>Источники (${runSources().length})</summary>${runSources().map(src=>`<div style="font-size:12px;padding:4px 0">${sourceLink(src.url,src.title)} · ${esc(src.retrieved_at||'')}</div>`).join('')}</details>`:''}
    ${run.summary?`<div class="notice" style="margin:0 0 11px"><strong>Итог</strong> ${esc(run.summary)}</div>`:''}
    ${run.error?`<div class="notice" style="margin:0 0 11px;border:1px solid #7d4557;color:#ffd0dc"><strong>Статус:</strong> ${esc(run.error)}</div>`:''}
    <div class="alayout">
@@ -154,12 +160,15 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
    </div>
   </div>`:''}
 
+  <div class="acard"><details class="disclosure" data-disclosure="knowledge" ${window.studioDisclosure('knowledge')}><summary>База знаний · ${knowledge.length} источников</summary><p style="font-size:12px;color:#a79eb8">Локальная память источников (RAG), не обучение и не изменение весов. Содержимое непроверенное; дата показывает момент получения. Удаление здесь не стирает журналы предыдущих задач.</p><div class="aws-row"><input id="knowledgeQuery" placeholder="Поиск в базе знаний" aria-label="Поиск в базе знаний"><button type="button" class="achip" id="knowledgeRefresh">Найти</button></div>${knowledge.map(item=>`<details style="padding:7px 0"><summary>${esc(item.title)} · ${esc(item.retrieved_at)}</summary><div style="font-size:12px">${sourceLink(item.url,item.url)}<p>${esc(item.excerpt)}</p><button type="button" class="achip" data-knowledge-delete="${esc(item.id)}" ${busy?'disabled':''}>Удалить из базы знаний</button></div></details>`).join('')||'<p class="muted">Нет сохранённых источников.</p>'}</details></div>
   ${runs.length?`<div class="acard"><h3>История задач агента (сохраняется на диске)</h3>
    <div class="aruns">${runs.map(item=>`<button type="button" class="arun-btn ${run?.id===item.id?'current':''}" data-run="${esc(item.id)}" ${busy?'disabled':''}>${esc(item.title)} · ${statusLabel(item.status)}</button>`).join('')}</div>
   </div>`:''}
   </section>`;
 
   $('#agentOnboard').onclick=openOnboarding;
+  $('#knowledgeRefresh').onclick=async()=>{try{const q=$('#knowledgeQuery').value;const k=await api('/api/knowledge?q='+encodeURIComponent(q));knowledge=k.items||[];knowledgeProvider=k.provider||'';renderView()}catch(e){toast(e.message)}};
+  $$('[data-knowledge-delete]').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить источник из локальной базы знаний?'))return;try{await api('/api/knowledge',{method:'POST',body:JSON.stringify({id:b.dataset.knowledgeDelete})});const k=await api('/api/knowledge');knowledge=k.items||[];renderView()}catch(e){toast(e.message)}});
   if($('#goAgentModels'))$('#goAgentModels').onclick=goModels;
   $('#agentGoal').oninput=syncForm;$('#dictateAgent').onclick=()=>window.studio?.toggleDictation('agentGoal');window.studio?.syncDictation();
   $('#agentWS').oninput=syncForm;
@@ -222,7 +231,7 @@ window.createAgent = ({$,$$,esc,api,toast,models,chosenModel,selectModel,goModel
    formState.goal=goal;
    formState.workspace=opts.workspace||defaultWS;
    formState.dryRun=!!opts.dryRun;
-   formState.perms={workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false,...(opts.perms||{})};
+   formState.perms={workspace_write:false,safe_exec:false,network_official:false,external_install:false,computer_use:false,web_read:false,web_memory:false,...(opts.perms||{})};
    await streamEndpoint('/api/agent/start',{allow_root:true,
     goal:formState.goal,model:opts.model||chosenModel(),workspace:formState.workspace,
     dry_run:formState.dryRun,max_iterations:opts.maxIter||10,timeout_sec:180,permissions:formState.perms

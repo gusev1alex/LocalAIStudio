@@ -17,6 +17,9 @@ import (
 func preflightAgentTool(run *AgentRun, call agentCall) error {
 	root := run.root
 	switch call.Tool {
+	case "web_search", "web_fetch", "knowledge_search":
+		_, err := validateAgentWeb(run, call.Tool, call.Args)
+		return err
 	case "project_check":
 		if runtime.GOOS != "darwin" {
 			return errors.New("Изолированный project_check пока доступен только на macOS; не запускайте код проекта вне песочницы")

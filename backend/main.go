@@ -32,7 +32,7 @@ import (
 //go:embed ui/*
 var ui embed.FS
 
-const AppVersion = "0.5.9"
+const AppVersion = "0.6.0"
 
 type Model struct {
 	HFFile      string   `json:"hf_file,omitempty"`
@@ -890,6 +890,8 @@ func (s *Studio) handler() http.Handler {
 			})
 		case "/api/onboarding":
 			s.handleOnboarding(w, r)
+		case "/api/knowledge":
+			s.handleKnowledge(w, r)
 		case "/api/agent/runs":
 			s.handleAgentRuns(w, r)
 		case "/api/agent/start":

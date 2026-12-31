@@ -38,6 +38,7 @@ func openStore(dir string) (*DB, error) {
  CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chatid TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,position INTEGER NOT NULL,role TEXT NOT NULL,content TEXT NOT NULL,annotation TEXT NOT NULL,created INTEGER NOT NULL,active INTEGER NOT NULL,metrics TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS msgs_chat ON messages(chatid,position);
  CREATE VIRTUAL TABLE IF NOT EXISTS annotations USING fts5(chatid UNINDEXED,msgid UNINDEXED,annotation,tokenize='unicode61');
+ CREATE TABLE IF NOT EXISTS web_knowledge(id TEXT PRIMARY KEY,url TEXT NOT NULL,title TEXT NOT NULL,excerpt TEXT NOT NULL,retrieved TEXT NOT NULL,search_text TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS telemetry(ts INTEGER NOT NULL,model TEXT NOT NULL,prompt_tokens INTEGER NOT NULL,completion_tokens INTEGER NOT NULL,ttft_ms INTEGER NOT NULL,total_ms INTEGER NOT NULL,peak_rss_mib INTEGER NOT NULL,estimated_mib INTEGER NOT NULL,trimmed INTEGER NOT NULL);
  `)

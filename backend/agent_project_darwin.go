@@ -36,7 +36,7 @@ func agentSandboxProfile(base, readOnly, bin string) string {
       (allow syscall*)
       ` + proc + `
       (allow file-read-metadata)
-      (allow file-read* ` + read + ` (literal "/") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime") (literal "/private/etc/passwd") (literal "/private/etc/group"))
+      (allow file-read* ` + read + ` (literal "/") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime") (literal "/private/etc/passwd") (literal "/private/etc/group") (literal "/private/etc/protocols") (literal "/private/etc/services"))
       (allow file-map-executable ` + execPaths + `)
       (allow file-write* (subpath ` + strconv.Quote(base) + `))
       (allow file-write-data (literal "/dev/null") (literal "/dev/zero"))
